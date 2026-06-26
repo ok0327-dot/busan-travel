@@ -155,6 +155,37 @@ html, body {
   opacity: 0.92;
 }
 
+/* ─── 오늘 컨디션 바 (날씨 + 미세먼지) ─── */
+.condition-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 10px 16px;
+  font-size: var(--fs-meta);
+  color: var(--fg);
+  border-bottom: 1px solid var(--border);
+}
+.condition-bar .cb-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: var(--fw-semibold);
+}
+.condition-bar .cb-dot {
+  width: 9px; height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.12);
+}
+.condition-bar .cb-sep { color: var(--muted); opacity: 0.5; }
+.condition-bar .cb-hint {
+  margin-left: auto;
+  font-weight: var(--fw-bold);
+  color: var(--busan-sunset);
+  white-space: nowrap;
+}
+
 .highlight-section {
   padding: 14px 16px;
   border-bottom: 1px solid var(--border);

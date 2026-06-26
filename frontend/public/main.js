@@ -153,6 +153,77 @@ function weatherBadge(f) {
   return pty || sky;
 }
 
+// ───────── 오늘 컨디션 바 (날씨 + 미세먼지) ─────────
+// PM10/PM2.5 → 통합대기환경 등급(worst-of). 한국 에어코리아 기준 임계값.
+function airGradeOf(pm10, pm25) {
+  const g10 = pm10 == null ? 0 : pm10 <= 30 ? 1 : pm10 <= 80 ? 2 : pm10 <= 150 ? 3 : 4;
+  const g25 = pm25 == null ? 0 : pm25 <= 15 ? 1 : pm25 <= 35 ? 2 : pm25 <= 75 ? 3 : 4;
+  const grade = Math.max(g10, g25) || 1;
+  const MAP = {
+    1: { label: "좋음", color: "#3b82f6" },     // 파랑
+    2: { label: "보통", color: "#22c55e" },     // 초록
+    3: { label: "나쁨", color: "#f59e0b" },     // 노랑
+    4: { label: "매우나쁨", color: "#ef4444" },  // 빨강
+  };
+  return { grade, ...MAP[grade] };
+}
+
+// 36개 측정소 최신값(recent[0]) 도시 평균 → 부산 대표 미세먼지.
+function busanAirQuality() {
+  const aq = window.__airQuality;
+  if (!aq || !aq.stations || !aq.stations.length) return null;
+  let s10 = 0, n10 = 0, s25 = 0, n25 = 0, ts = "";
+  for (const st of aq.stations) {
+    const r = (st.recent || [])[0];
+    if (!r) continue;
+    if (typeof r.pm10 === "number") { s10 += r.pm10; n10++; }
+    if (typeof r.pm25 === "number") { s25 += r.pm25; n25++; }
+    if (r.ts && r.ts > ts) ts = r.ts;
+  }
+  if (!n10 && !n25) return null;
+  return { pm10: n10 ? s10 / n10 : null, pm25: n25 ? s25 / n25 : null, ts };
+}
+
+// "오늘 부산 컨디션" 한 줄 — 날씨(예보) + 미세먼지(당일) + 실내/실외 힌트.
+// 미세먼지는 실측 현재값이라 '오늘'에만 표시. 미래 날짜는 날씨 예보만.
+function renderConditionBar(target) {
+  const today = new Date();
+  const isToday = target.toDateString() === today.toDateString();
+
+  // 부산 대표 격자 97_74 (해운대권) — date-badge 와 동일 기준.
+  let f = null;
+  if (weatherIndex) {
+    const key = weatherIndex["97_74"] ? "97_74" : Object.keys(weatherIndex)[0];
+    if (key) { const [nx, ny] = key.split("_").map(Number); f = nearestForecast(nx, ny, target); }
+  }
+  const air = isToday ? busanAirQuality() : null;
+  if (!f && !air) return "";  // 데이터 0 → 바 자체 숨김
+
+  const items = [];
+  if (f) {
+    const wEmo = (PTY_TXT[f.pty] || "").split(" ")[0] || (SKY_TXT[f.sky] || "").split(" ")[0] || "🌡";
+    if (f.tmp != null) items.push(`<span class="cb-item">${wEmo} ${Math.round(f.tmp)}°</span>`);
+    if (f.pop != null && f.pop > 0) items.push(`<span class="cb-item">💧 ${f.pop}%</span>`);
+  }
+  let airGrade = 0;
+  if (air) {
+    const g = airGradeOf(air.pm10, air.pm25);
+    airGrade = g.grade;
+    items.push(`<span class="cb-item cb-air"><span class="cb-dot" style="background:${g.color}"></span>미세먼지 ${g.label}</span>`);
+  }
+  if (!items.length) return "";
+
+  // 실내/실외 힌트 — 표시 전용(정렬 변경 아님). 비/미세먼지 나쁨 → 실내.
+  let hint = "";
+  if (f && (f.pop >= 60 || (f.pty && f.pty !== 0))) hint = "실내 추천 ☔";
+  else if (airGrade >= 3) hint = "실내 권장 😷";
+  else if (f) hint = "야외 좋아요 🌿";
+
+  const body = items.join(`<span class="cb-sep">·</span>`);
+  const hintHTML = hint ? `<span class="cb-hint">${hint}</span>` : "";
+  return `<div class="condition-bar" role="note" aria-label="오늘 부산 날씨와 미세먼지">${body}${hintHTML}</div>`;
+}
+
 // ───────── 마커 렌더링 ─────────
 function buildMarkerSet(items, cat) {
   const catDef = CATEGORIES[cat];
@@ -734,7 +805,7 @@ async function init() {
   window.__map = map;
 
   $status.textContent = "데이터 로딩 중…";
-  const [manifest, places, weatherShort, beaches, courses, seasonal, favorites, guides, content] = await Promise.all([
+  const [manifest, places, weatherShort, beaches, courses, seasonal, favorites, guides, content, airQuality] = await Promise.all([
     fetchJson("./data/manifest.json"),
     fetchJson("./data/places.json"),
     fetchJson("./data/weather-short.json"),
@@ -744,9 +815,11 @@ async function init() {
     fetchJson("./data/my-favorites.json").catch(() => ({ favorites: [] })),  // 구글 별표 import (파일 없으면 빈 배열)
     fetchJson("./data/guides.json").catch(() => ({ guides: [] })),  // visitbusan 매거진 가이드 (지도 마커 X, 읽을거리 카드)
     fetchJson("./data/content/index.json").catch(() => ({ count: 0, items: [] })),  // Step 2 — 자체 발행 콘텐츠
+    fetchJson("./data/air-quality.json").catch(() => null),  // 오늘 컨디션 바 — 미세먼지(에어코리아 36측소). 없으면 바에서 생략.
   ]);
   coursesData = courses;
   window.__seasonal = seasonal;
+  window.__airQuality = airQuality;
   window.__favorites = favorites;
   window.__guides = guides?.guides || [];
   window.__content = content?.items || [];  // Step 2 — 발행 콘텐츠 메타 list
@@ -1865,6 +1938,9 @@ function renderTodayHighlights(target) {
     </div>`;
   }
 
+  // 오늘 컨디션 바 (날씨 + 미세먼지) — "오늘 · 부산" 헤더 바로 아래 한 줄
+  const conditionBarHTML = renderConditionBar(target);
+
   // ① AI Pick
   const aiPickHTML = renderAiPickCard(target);
 
@@ -1988,7 +2064,7 @@ function renderTodayHighlights(target) {
   // ⑥ STORY
   const storyHero = renderNarrativeHero();
 
-  $list.innerHTML = aiPickHTML + topBar + heroHTML + popularFoodHTML + popularEventsHTML + newHTML + urgentAlertHTML + reservationHTML + seasonHTML + tailHTML + storyHero;
+  $list.innerHTML = aiPickHTML + topBar + conditionBarHTML + heroHTML + popularFoodHTML + popularEventsHTML + newHTML + urgentAlertHTML + reservationHTML + seasonHTML + tailHTML + storyHero;
 
   // 🔥/🎭 인기 카드 클릭 → showDetail
   $list.querySelectorAll(".popular-card").forEach(btn => {
