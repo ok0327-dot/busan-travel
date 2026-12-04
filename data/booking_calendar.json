@@ -1,6 +1,6 @@
 {
   "_doc": "부산 주요 연례 축제 사전 예약 캘린더. title_keywords 매칭 시 booking_opens_at 추정. annual_month 는 본행사 월 (UTC 기준 한국 시즌). booking_offset_days = 본행사 N일 전 발매 시작.",
-  "_updated_at": "2026-11-27",
+  "_updated_at": "2026-12-04",
   "festivals": [
     {
       "name": "부산국제영화제 (BIFF)",
@@ -370,9 +370,13 @@
         "북극곰축제"
       ],
       "annual_month": 1,
+      "exact_dates": {
+        "2027": ["2027-01-17"]
+      },
+      "venue": "해운대해수욕장",
       "booking_offset_days": 14,
       "booking_type": "참가 신청",
-      "note": "1월 해운대해수욕장 겨울 수영 축제."
+      "note": "1월 해운대해수욕장 겨울 수영 축제. 2027 제40회: 1/17(일) 10:00~16:00 (event-us.kr 참가 신청 11/25~12/28 확인)."
     },
     {
       "name": "부산푸드필름페스타",
