@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-06T02:55:50+00:00",
-  "version": "20261206T025550",
+  "generated_at": "2026-12-07T02:59:51+00:00",
+  "version": "20261207T025951",
   "scope": "all",
   "counts": {
     "places": 798,
@@ -24,10 +24,10 @@
       "2026-06": 150,
       "2026-07": 155,
       "2026-08": 154,
-      "2026-09": 179,
+      "2026-09": 178,
       "2026-10": 168,
-      "2026-11": 168,
-      "2026-12": 187,
+      "2026-11": 164,
+      "2026-12": 189,
       "2027-01": 1,
       "2027-03": 1,
       "2027-04": 4,
@@ -38,7 +38,7 @@
       "2027-09": 4,
       "2027-10": 13
     },
-    "weather_short_rows": 197844,
+    "weather_short_rows": 198708,
     "weather_mid_rows": 35,
     "air_quality_rows": 840,
     "beaches": 7,
@@ -47,71 +47,71 @@
   "adapters": {
     "art_busan": {
       "rows": 9,
-      "last_seen": "2026-12-06T02:48:49+00:00"
+      "last_seen": "2026-12-07T02:54:49+00:00"
     },
     "bexco": {
       "rows": 84,
-      "last_seen": "2026-12-05T03:07:42+00:00"
+      "last_seen": "2026-12-07T02:55:11+00:00"
     },
     "busan_beach": {
       "rows": 7,
-      "last_seen": "2026-12-06T02:52:36+00:00"
+      "last_seen": "2026-12-07T02:56:32+00:00"
     },
     "busan_festival": {
       "rows": 42,
-      "last_seen": "2026-12-06T02:29:08+00:00"
+      "last_seen": "2026-12-07T02:43:26+00:00"
     },
     "busan_food": {
       "rows": 540,
-      "last_seen": "2026-12-06T02:29:45+00:00"
+      "last_seen": "2026-12-07T02:43:32+00:00"
     },
     "dabom": {
       "rows": 833,
-      "last_seen": "2026-12-06T02:49:03+00:00"
+      "last_seen": "2026-12-07T02:55:01+00:00"
     },
     "dureraum": {
       "rows": 84,
-      "last_seen": "2026-12-06T02:48:00+00:00"
+      "last_seen": "2026-12-07T02:54:05+00:00"
     },
     "dureraum_film": {
       "rows": 34,
-      "last_seen": "2026-12-06T02:48:01+00:00"
+      "last_seen": "2026-12-07T02:54:06+00:00"
     },
     "festivalbusan:7bridges": {
       "rows": 1,
-      "last_seen": "2026-12-06T02:48:13+00:00"
+      "last_seen": "2026-12-07T02:54:15+00:00"
     },
     "festivalbusan:biennale": {
       "rows": 1,
-      "last_seen": "2026-12-06T02:48:13+00:00"
+      "last_seen": "2026-12-07T02:54:15+00:00"
     },
     "festivalbusan:busanbell": {
       "rows": 1,
-      "last_seen": "2026-12-06T02:48:13+00:00"
+      "last_seen": "2026-12-07T02:54:15+00:00"
     },
     "festivalbusan:busanport": {
       "rows": 1,
-      "last_seen": "2026-12-06T02:48:13+00:00"
+      "last_seen": "2026-12-07T02:54:15+00:00"
     },
     "festivalbusan:fireworks": {
       "rows": 1,
-      "last_seen": "2026-12-06T02:48:13+00:00"
+      "last_seen": "2026-12-07T02:54:15+00:00"
     },
     "festivalbusan:rockfest": {
       "rows": 1,
-      "last_seen": "2026-12-06T02:48:13+00:00"
+      "last_seen": "2026-12-07T02:54:15+00:00"
     },
     "festivalbusan:seafestival": {
       "rows": 1,
-      "last_seen": "2026-12-06T02:48:13+00:00"
+      "last_seen": "2026-12-07T02:54:15+00:00"
     },
     "festivalbusan:taxchelin": {
       "rows": 1,
-      "last_seen": "2026-12-06T02:48:13+00:00"
+      "last_seen": "2026-12-07T02:54:15+00:00"
     },
     "festivalbusan:wheat": {
       "rows": 1,
-      "last_seen": "2026-12-06T02:48:13+00:00"
+      "last_seen": "2026-12-07T02:54:15+00:00"
     },
     "foodie_tour": {
       "rows": 97,
@@ -119,27 +119,27 @@
     },
     "galmaet": {
       "rows": 4,
-      "last_seen": "2026-12-06T02:51:27+00:00"
+      "last_seen": "2026-12-07T02:55:21+00:00"
     },
     "moca_busan": {
       "rows": 7,
-      "last_seen": "2026-12-06T02:47:51+00:00"
+      "last_seen": "2026-12-07T02:53:57+00:00"
     },
     "naver_blog:bsbukgusns": {
       "rows": 150,
-      "last_seen": "2026-12-06T02:29:52+00:00"
+      "last_seen": "2026-12-07T02:43:38+00:00"
     },
     "naver_blog:bscf2009": {
       "rows": 171,
-      "last_seen": "2026-12-06T02:29:52+00:00"
+      "last_seen": "2026-12-07T02:43:38+00:00"
     },
     "naver_blog:bsdonggublog": {
-      "rows": 364,
-      "last_seen": "2026-12-06T02:29:52+00:00"
+      "rows": 365,
+      "last_seen": "2026-12-07T02:43:38+00:00"
     },
     "naver_blog:bsjunggu": {
-      "rows": 280,
-      "last_seen": "2026-12-06T02:29:52+00:00"
+      "rows": 281,
+      "last_seen": "2026-12-07T02:43:38+00:00"
     },
     "naver_blog:cooolbusan": {
       "rows": 50,
@@ -147,27 +147,27 @@
     },
     "naver_blog:cooolbusan_travel": {
       "rows": 53,
-      "last_seen": "2026-12-06T02:29:52+00:00"
+      "last_seen": "2026-12-07T02:43:38+00:00"
     },
     "naver_blog:hudpr": {
       "rows": 329,
-      "last_seen": "2026-12-06T02:29:52+00:00"
+      "last_seen": "2026-12-07T02:43:38+00:00"
     },
     "naver_blog:moca_busan": {
       "rows": 111,
-      "last_seen": "2026-12-06T02:29:52+00:00"
+      "last_seen": "2026-12-07T02:43:38+00:00"
     },
     "naver_blog:yeonjegu": {
-      "rows": 133,
-      "last_seen": "2026-12-06T02:29:52+00:00"
+      "rows": 134,
+      "last_seen": "2026-12-07T02:43:38+00:00"
     },
     "naver_local": {
       "rows": 72,
-      "last_seen": "2026-12-06T02:48:31+00:00"
+      "last_seen": "2026-12-07T02:54:32+00:00"
     },
     "naver_neighborhood": {
       "rows": 53,
-      "last_seen": "2026-12-06T02:48:43+00:00"
+      "last_seen": "2026-12-07T02:54:42+00:00"
     },
     "tour_api": {
       "rows": 52,
@@ -175,23 +175,23 @@
     },
     "vb_attraction": {
       "rows": 214,
-      "last_seen": "2026-12-06T02:51:27+00:00"
+      "last_seen": "2026-12-07T02:55:21+00:00"
     },
     "vb_festival_curated": {
       "rows": 42,
-      "last_seen": "2026-12-06T02:40:43+00:00"
+      "last_seen": "2026-12-07T02:50:55+00:00"
     },
     "vb_food": {
       "rows": 355,
-      "last_seen": "2026-12-06T02:40:15+00:00"
+      "last_seen": "2026-12-07T02:50:32+00:00"
     },
     "vb_schedule": {
       "rows": 116,
-      "last_seen": "2026-12-06T02:47:46+00:00"
+      "last_seen": "2026-12-07T02:53:52+00:00"
     },
     "vb_theme": {
       "rows": 256,
-      "last_seen": "2026-12-06T02:51:30+00:00"
+      "last_seen": "2026-12-07T02:55:21+00:00"
     },
     "walking_tour": {
       "rows": 3,
