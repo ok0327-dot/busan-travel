@@ -26,12 +26,18 @@ session = HTTPSession(SOURCE, rate_limit_s=0.2, timeout=25, retries=3)
 DATE_RANGE_RE = re.compile(r"(\d{4}\.\d{2}\.\d{2})\s*~\s*(\d{4}\.\d{2}\.\d{2})")
 FN_VIEW_RE = re.compile(r"fn_view\('(\d+)'")  # 사이트가 2번째 인자(카테고리코드) 추가 → 첫 인자(res_no)만 추출
 IMG_RE = re.compile(r'src="(/images/contents/[^"]+)"')
-LI_RE = re.compile(r"<li[^>]*>.*?</li>", re.DOTALL)
-# boardlist class variant: handles extra classes, quote style changes, case
+LI_RE = re.compile(r"<li[^>]*>.*?</li>", re.DOTALL | re.IGNORECASE)
+# 목록 <ul> 찾기 — 클래스 순서(boardlist·type1 어느 쪽이 먼저든), 추가 클래스, 따옴표 종류,
+# 태그 대소문자가 달라도 잡는다. 두 클래스는 낱말 단위로 본다(type10·boardlist2 는 아님).
+# List <ul>: class tokens in either order, extra classes, either quote style, any tag case.
 _BOARDLIST_RE = re.compile(
-    r'<ul[^>]+class=["\'][^"\']*boardlist[^"\']*\btype1\b[^"\']*["\']',
+    r'<ul\b[^>]*?\sclass=(["\'])'
+    r'(?=[^"\']*(?<![\w-])boardlist(?![\w-]))'
+    r'(?=[^"\']*(?<![\w-])type1(?![\w-]))'
+    r'[^"\']*\1',
     re.IGNORECASE,
 )
+_UL_CLOSE_RE = re.compile(r"</ul\s*>", re.IGNORECASE)
 
 # 다봄 카테고리 라벨 → 우리 카테고리
 EXHIBITION_TAGS = ("전시", "미술", "조각", "사진전")
@@ -53,18 +59,18 @@ def _parse_date(s: str | None) -> str | None:
 
 
 def _extract_list_section(html: str) -> str:
-    # Try regex first (tolerates extra classes, single/double quotes)
+    # Try regex first (tolerates class order, extra classes, quote style, tag case)
     m = _BOARDLIST_RE.search(html)
     if m:
-        start = m.start()
-        end = html.find("</ul>", start + len(m.group()))
-        return html[start:end] if end > start else ""
-    # Legacy exact-string fallback (pre-2026-07 site markup)
-    start = html.find('class="boardlist type1">')
-    if start >= 0:
-        end = html.find("</ul>", start)
-        return html[start:end] if end > start else ""
-    return ""
+        start, body_from = m.start(), m.end()
+    else:
+        # Legacy exact-string fallback (pre-2026-07 site markup)
+        start = html.find('class="boardlist type1">')
+        if start < 0:
+            return ""
+        body_from = start
+    close = _UL_CLOSE_RE.search(html, body_from)
+    return html[start:close.start()] if close else ""
 
 
 def _parse_li(li: str) -> dict | None:
