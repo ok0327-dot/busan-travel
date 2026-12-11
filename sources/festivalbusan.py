@@ -2,6 +2,11 @@
 
 8개 축제는 hardcoded URL 리스트 (각각 별도 페이지 / 일부는 별도 도메인).
 detail 페이지에서 정규식으로 날짜 범위 + og:image 추출. 기본 메타는 hardcoded fallback.
+
+SCRAPE_SKIP 에 등록된 key 는 HTTP 요청을 건너뛴다 — TLS/연결 불량 도메인용.
+이벤트는 여전히 생성되며 날짜는 booking_calendar.json 에서 보완된다.
+/ Keys in SCRAPE_SKIP skip the HTTP request; the event is still created and
+  booking_calendar fills in dates.
 """
 from __future__ import annotations
 
@@ -13,6 +18,13 @@ from storage.db import Event
 
 SOURCE_PREFIX = "festivalbusan"
 session = HTTPSession(SOURCE_PREFIX, rate_limit_s=0.4)
+
+# TLS 인증서 불일치·연결 불량으로 HTTP 요청을 건너뛸 key 집합.
+# 이벤트는 hardcoded 기본값으로 생성되고 날짜는 booking_calendar 가 채운다.
+# / Keys whose domain has TLS/connectivity issues — skip scraping, let booking_calendar fill dates.
+SCRAPE_SKIP: frozenset[str] = frozenset({
+    "shiwol",   # shiwol.com — TLS cert mismatch (2026-12-10 확인); 도메인 복구 후 제거
+})
 
 # (key, url, title_default, venue, lat, lon)
 FESTIVALS: list[tuple[str, str, str, str, float, float]] = [
@@ -106,7 +118,7 @@ def _parse_detail(url: str) -> dict:
 def fetch() -> list[Event]:
     events: list[Event] = []
     for key, url, title_default, venue, lat, lon in FESTIVALS:
-        meta = _parse_detail(url)
+        meta = {} if key in SCRAPE_SKIP else _parse_detail(url)
         title = (meta.get("title") or title_default).strip() or title_default
         events.append(Event(
             source=f"{SOURCE_PREFIX}:{key}",
