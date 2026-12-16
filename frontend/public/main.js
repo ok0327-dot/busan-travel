@@ -315,8 +315,9 @@ function applyDateFilter(target, { render = true } = {}) {
     else if (kind === "upcoming") upcoming++;
   }
 
-  const ymd = `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, "0")}-${String(target.getDate()).padStart(2, "0")}`;
-  $status.innerHTML = `${icon("ph-calendar-blank")} ${ymd} · 진행 ${active} · 2개월내 ${upcoming}`;
+  // 지도 탭 시트 머리글 한 줄 — 날짜는 상단바에 이미 있으므로 빼고 행사 수만(좁은 폰에서도 말줄임 없이). 낱말은 날짜 요약과 같게.
+  // Map-tab header line: the date is already in the top bar → counts only, worded like the date badge.
+  $status.innerHTML = `${icon("ph-confetti")} 진행중 ${active} · 임박 ${upcoming}`;
 
   renderDateBadge(target, active, upcoming);
   const isMapView = !document.body.classList.contains("view-read") && !document.body.classList.contains("view-course");
@@ -1123,18 +1124,47 @@ function markSelectedOnMap(lat, lon, title) {
   });
   _selOverlay.setMap(map);
   pulseMarker(new kakao.maps.LatLng(lat, lon));   // 진입 시 시선 유도 펄스
-  panToWithSheetOffset(lat, lon);
+  panToWithSheetOffset(lat, lon, el);
 }
 function clearSelectedOnMap() {
   if (_selOverlay) { _selOverlay.setMap(null); _selOverlay = null; }
 }
 
 // ───────── Phase 2: 시트 가림 방지 offset pan ─────────
-function panToWithSheetOffset(lat, lon) {
+// 지도에서 실제로 보이는 세로 구간(뷰포트 px) — 위는 상단바 아래, 아래는 (모바일 지도 탭) 시트가 멈출 윗변.
+// 시트 위치는 상태 클래스(peek/half/full)의 최종값으로 계산한다(전환 애니메이션 중간값이 아니라). 데스크톱은 시트가 지도 밖(오른쪽 패널).
+// 모바일 다른 탭(지도가 가려짐)은 null → 예전 방식 보정.
+// Visible map band: below the top bar, above where the sheet will settle (final state, not mid-transition). Desktop: no sheet.
+function _mapVisibleBand() {
+  const vh = window.innerHeight;
+  const topbar = document.getElementById("topbar");
+  const top = topbar && topbar.offsetHeight > 0 ? topbar.getBoundingClientRect().bottom : 0;
+  if (_isDesktop()) return { top, bottom: vh };
+  const sheet = document.getElementById("sheet");
+  if (!sheet || document.body.dataset.view !== "map") return null;
+  const h = sheet.offsetHeight;
+  const peekH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--sheet-peek-h")) || 120;
+  const shift = sheet.classList.contains("sheet-full") ? 0 : sheet.classList.contains("sheet-half") ? h / 2 : h - peekH;
+  return { top, bottom: sheet.offsetTop + shift };
+}
+
+// 선택 핀(라벨+점, 좌표 위로 그려짐)이 지도의 보이는 구간 한가운데 오도록 이동 (V9).
+// 데스크톱은 시트 보정 없음(패널이 지도 옆) → 상단바 아래 영역의 가운데. 모바일 지도 탭은 시트가 멈출 윗변 기준.
+// Pan so the selected pin (drawn above its coordinate) sits in the middle of the visible map band.
+function panToWithSheetOffset(lat, lon, pinEl) {
   try {
     const proj = map.getProjection();
     const pt = proj.pointFromCoords(new kakao.maps.LatLng(lat, lon));
-    const offsetY = Math.max(120, Math.floor(window.innerHeight * 0.2));
+    const mapH = document.getElementById("map")?.clientHeight || window.innerHeight;
+    const band = _mapVisibleBand();
+    let offsetY;
+    if (band && band.bottom - band.top >= 120) {
+      const pinH = pinEl?.offsetHeight || 44;
+      const wantY = (band.top + band.bottom) / 2 + pinH / 2;   // 좌표(핀 아래 끝)가 올 화면 y / screen y of the pin's anchor
+      offsetY = Math.round(mapH / 2 - wantY);
+    } else {
+      offsetY = Math.max(120, Math.floor(window.innerHeight * 0.2));   // 모바일 다른 탭: 예전 보정 / legacy offset
+    }
     const newPt = new kakao.maps.Point(pt.x, pt.y + offsetY);
     const newCoord = proj.coordsFromPoint(newPt);
     map.panTo(newCoord);
@@ -1146,6 +1176,7 @@ function panToWithSheetOffset(lat, lon) {
 // ───────── init ─────────
 async function init() {
   observeLayoutVars();   // --topbar-h · --sheet-peek-h 먼저 기록 (시트 위치가 이 값을 쓴다)
+  observeChipRowFade();  // 날짜 칩 줄이 화면보다 넓으면 잘린 끝을 흐리게 (V2)
   $status.textContent = "지도 로딩 중…";
   await loadKakaoSDK();
 
@@ -1483,6 +1514,31 @@ function observeLayoutVars() {
   }
 }
 
+// 날짜 칩 줄(가로 스크롤)에서 첫/마지막 칩이 실제로 잘릴 때만 그쪽 끝을 흐리게 → "옆으로 더 있음" 신호 (V2).
+// 줄의 여백(padding)만 넘치는 경우는 칩이 다 보이므로 흐리지 않는다. 칩 글자('날짜 선택' → '12-20')가 바뀌어도 다시 잰다.
+// Toggle .fade-start / .fade-end on the date-chip row only when the first/last chip is actually clipped.
+function observeChipRowFade() {
+  const row = document.querySelector("#topbar .chip-row");
+  if (!row) return;
+  let raf = 0;
+  const update = () => {
+    raf = 0;
+    const chips = row.querySelectorAll(".date-chip");
+    if (!chips.length) return;
+    const box = row.getBoundingClientRect();
+    row.classList.toggle("fade-start", chips[0].getBoundingClientRect().left < box.left - 1);
+    row.classList.toggle("fade-end", chips[chips.length - 1].getBoundingClientRect().right > box.right + 1);
+  };
+  const schedule = () => { if (!raf) raf = requestAnimationFrame(update); };
+  row.addEventListener("scroll", schedule, { passive: true });
+  if (typeof ResizeObserver === "function") {
+    const ro = new ResizeObserver(schedule);
+    ro.observe(row);
+    row.querySelectorAll(".date-chip").forEach(c => ro.observe(c));
+  }
+  update();
+}
+
 // 하단 탭바 활성 표시 동기화 — .active(기존 CSS 훅) + aria-selected + 로빙 tabindex
 // Sync tab state: .active, aria-selected, roving tabindex.
 function syncTabs(view) {
@@ -1575,13 +1631,17 @@ function _galmaetCoursesGrouped() {
 }
 
 function _walkingTourCourses() {
-  const guides = window.__data?.guides?.guides || [];
+  // 가이드 배열은 init 이 window.__guides 에 둔다(window.__data 엔 guides 가 없다 → 예전엔 늘 0건, V7). 읽을거리 탭과 같은 출처.
+  // Guides live in window.__guides (set in init; __data has no guides key) — same source as the read tab.
+  const guides = window.__guides || [];
   return guides.filter(g => g.subtype === "도보코스").map(g => ({
     type: "walking",
     title: g.title,
     subtitle: g.transport ? "대중교통 안내 포함" : null,   // 렌더 때 ph-bus 아이콘을 붙인다
     image: g.image,
-    excerpt: g.excerpt || g.description,
+    // 읽을거리 탭과 같은 description 우선 — excerpt 는 원문 HTML(<p class=…>)이 섞여 있어(도보 66건 중 28건) 글자로 보인다. 남은 태그도 벗긴다.
+    // Prefer description (what the read tab shows); excerpt carries raw HTML in 28/66 walking guides. Strip any tags left.
+    excerpt: (g.description || g.excerpt || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim(),
     transport: g.transport,
     tip: g.tip,
     story_url: g.story_url || g.url,
@@ -1593,14 +1653,16 @@ function _renderCourseFilter() {
   const walkingCount = _walkingTourCourses().length;
   const vbCount = (coursesData?.courses || []).length;
   const filters = [
-    { key: "all", label: `전체 ${galmaetCount + walkingCount + vbCount}` },
-    { key: "walking", icon: "ph-person-simple-walk", label: `도보 ${walkingCount}` },
-    { key: "vb", icon: "ph-car", label: `종합 ${vbCount}` },
-    { key: "galmaet", icon: "ph-person-simple-hike", label: `갈맷길 ${galmaetCount}` },
+    { key: "all", label: `전체 ${galmaetCount + walkingCount + vbCount}`, n: galmaetCount + walkingCount + vbCount },
+    { key: "walking", icon: "ph-person-simple-walk", label: `도보 ${walkingCount}`, n: walkingCount },
+    { key: "vb", icon: "ph-car", label: `종합 ${vbCount}`, n: vbCount },
+    { key: "galmaet", icon: "ph-person-simple-hike", label: `갈맷길 ${galmaetCount}`, n: galmaetCount },
   ];
-  return `<div class="course-filter-row">${filters.map(f =>
-    `<button type="button" class="course-filter-chip${_courseFilter === f.key ? " active" : ""}" data-filter="${f.key}" aria-pressed="${_courseFilter === f.key}">${f.icon ? icon(f.icon) : ""}${escape(f.label)}</button>`
-  ).join("")}</div>`;
+  // 0건 칩은 지도 필터 칩처럼 .is-empty + disabled (헛클릭 방지) / empty chips: .is-empty + disabled, like the map filter chips
+  return `<div class="course-filter-row">${filters.map(f => {
+    const empty = f.key !== "all" && f.n === 0;
+    return `<button type="button" class="course-filter-chip${_courseFilter === f.key ? " active" : ""}${empty ? " is-empty" : ""}" data-filter="${f.key}" aria-pressed="${_courseFilter === f.key}"${empty ? " disabled" : ""}>${f.icon ? icon(f.icon) : ""}${escape(f.label)}</button>`;
+  }).join("")}</div>`;
 }
 
 function renderCourseList() {
@@ -2696,10 +2758,17 @@ function renderTodayHighlights(target) {
     const opensHTML = opensToday.slice(0, 3).map(p =>
       `<li class="urg-opens"><button type="button" class="urg-item" data-idx="${combined.indexOf(p)}"><strong>${icon("ph-sparkle")} 오늘 발매</strong> ${escape(p.title.slice(0, 40))}</button></li>`
     ).join("");
+    // 5건 밖의 나머지는 D-7 풀(reservationsUrgent) → D-30 풀(reservations)의 부분집합이라 아래 '사전 예약' 섹션에 전부 있다.
+    // 그 섹션으로 이동하는 버튼(클릭 연결은 아래, 바로가기 칩과 같은 scrollIntoView). 섹션이 없으면 버튼도 없다.
+    // The rest (D-7 pool ⊂ D-30 pool) all live in the reservation section → a button that scrolls there.
+    const moreUrgent = urgentList.length - 5;
+    const urgMoreHTML = moreUrgent > 0 && reservations.length
+      ? `<button type="button" class="urg-more"><span>+${moreUrgent}건 더 — '사전 예약'에서 모두 보기</span>${icon("ph-caret-right")}</button>`
+      : "";
     urgentAlertHTML = `<div class="urgent-alert">
       <div class="urg-title">${icon("ph-siren")}<span>이번주 마감·발매 ${urgentList.length + opensToday.length}건</span></div>
       <ul class="urg-list">${deadlineHTML}${opensHTML}${startHTML}</ul>
-      ${urgentList.length > 5 ? `<div class="urg-more">+${urgentList.length - 5}건 더 — ④번 카드에서 전체 보기</div>` : ""}
+      ${urgMoreHTML}
     </div>`;
   }
 
@@ -2892,8 +2961,10 @@ function renderTodayHighlights(target) {
   const storyHero = renderNarrativeHero();
 
   // 마감 알림은 주말 계획에 바로 영향 → 추천 Top 바로 아래. 섹션 바로가기 줄은 상단 요약 밑에 붙는다(sticky).
+  // 페이지 제목(topBar)이 맨 위, AI 추천은 바로가기 줄 다음 첫 내용 — 제목보다 위에 그려지지 않게.
+  // Page title first; the AI pick is the first content after the section nav (never above the title).
   const navSlot = `<nav class="today-nav" aria-label="섹션 바로가기"></nav>`;
-  $list.innerHTML = aiPickHTML + topBar + navSlot + heroHTML + urgentAlertHTML + popularFoodHTML + popularEventsHTML + newHTML + reservationHTML + seasonHTML + nearbyFestivalHTML + mishikGuideHTML + tailHTML + storyHero;
+  $list.innerHTML = topBar + navSlot + aiPickHTML + heroHTML + urgentAlertHTML + popularFoodHTML + popularEventsHTML + newHTML + reservationHTML + seasonHTML + nearbyFestivalHTML + mishikGuideHTML + tailHTML + storyHero;
 
   // 섹션 바로가기 — 실제로 렌더된 섹션만 칩으로 (데이터 없어 숨은 섹션은 자동 제외)
   const $nav = $list.querySelector(".today-nav");
@@ -2908,6 +2979,17 @@ function renderTodayHighlights(target) {
     });
   } else if ($nav) {
     $nav.remove();
+  }
+
+  // 이번주 마감 상자의 '+N건 더' → '사전 예약' 섹션으로 이동(바로가기 칩과 같은 스크롤) + 접힌 묶음(공연 등)을 펼쳐 전부 보이게
+  // "+N more" in the weekly box → scroll to the reservation section (same as the nav chips) and open its collapsed groups.
+  const urgMore = $list.querySelector(".urg-more");
+  const resSection = $list.querySelector(".reservation-section");
+  if (urgMore && resSection) {
+    urgMore.addEventListener("click", () => {
+      resSection.querySelectorAll("details").forEach(d => { d.open = true; });
+      resSection.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
   }
 
   // 🔥/🎭 인기 카드 클릭 → showDetail
@@ -3064,11 +3146,25 @@ function heroCardHTML(p, idx, target) {
   </button>`;
 }
 
+// 진행 중 행사의 남은 날(종료일 − 기준일, 0 = 오늘 종료). 진행 중이 아니거나 날짜가 없으면 null.
+// Days left for an ongoing event (0 = ends today); null when not ongoing or undated.
+function _activeDaysLeft(p, target) {
+  if (p._k !== "active") return null;
+  const start = parseDate(p.start);
+  const end = parseDate(p.end) || start;
+  if (!end) return null;
+  const t = new Date(target.getFullYear(), target.getMonth(), target.getDate());
+  return Math.max(0, Math.round((end - t) / 86400000));
+}
+
 function chipHTML(p, idx, target) {
   const dBadge = _dBadge(p, target);
   const activeClass = p._k === "active" ? " is-active" : "";
+  // 진행 중인데 남은 날 0~3(오늘 종료·D-1~D-3) → 마감 임박 배지(danger 톤, 명세 3.3)
+  const left = _activeDaysLeft(p, target);
+  const endingClass = left !== null && left <= 3 ? " chip-d--ending" : "";
   return `<button class="chip${activeClass}" data-idx="${idx}">
-    ${dBadge ? `<span class="chip-d">${escape(dBadge)}</span>` : ""}
+    ${dBadge ? `<span class="chip-d${endingClass}">${escape(dBadge)}</span>` : ""}
     <span class="chip-title">${escape(p.title || "(제목 없음)")}</span>
   </button>`;
 }
@@ -3475,7 +3571,8 @@ function showGenericInstallModal() {
   modal.querySelector(".iim-backdrop").addEventListener("click", close);
 }
 
-setupInstallButton();
+// (setupInstallButton 은 파일 끝 init() 바로 앞에서 한 번만 부른다 — 두 번 부르면 클릭 핸들러가 2개 붙어 안내 창이 겹쳐 뜬다)
+// setupInstallButton runs once, just before init() at the end of the file (twice = two click handlers).
 
 // Step 2 Wave 2 — content detail view (read 탭에서 진입 또는 /content/{slug} deep link)
 async function showContentDetail(slugOrContent) {

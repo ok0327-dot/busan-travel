@@ -215,6 +215,20 @@ i.ph { display: inline-block; vertical-align: -0.125em; flex: none; }
   pointer-events: auto;
 }
 .chip-row::-webkit-scrollbar { display: none; }
+/* 칩이 잘리는 쪽 끝만 부드럽게 흐림 — JS(observeChipRowFade)가 실제로 잘릴 때만 클래스를 단다 (V2)
+   soft fade on the clipped edge(s); JS adds the class only when a chip is actually cut off */
+.chip-row.fade-end {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent);
+}
+.chip-row.fade-start {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 32px);
+  mask-image: linear-gradient(to right, transparent, #000 32px);
+}
+.chip-row.fade-start.fade-end {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent);
+}
 
 .date-chip {
   flex: none;
@@ -235,7 +249,15 @@ i.ph { display: inline-block; vertical-align: -0.125em; flex: none; }
   backdrop-filter: blur(12px);
   transition: background-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
 }
-.date-chip:hover { background: var(--surface); }
+@media (hover: hover) {
+  .date-chip:not([aria-pressed="true"]):not(.active):hover { background: var(--surface); }
+}
+/* 좁은 폰(≤380px): 칩 안쪽 여백만 줄여 5개가 한 줄에 다 보이게(높이 36·간격 8 유지).
+   360px 실측 합계 349px. 그래도 넘치는 폭(320 등)은 위 .fade-end 가 "더 있음" 을 알린다.
+   narrow phones: tighter chip padding so all five fit at 360 (height 36 & gap 8 kept) */
+@media (max-width: 380px) {
+  .date-chip { padding: 0 9px; }
+}
 .date-chip[aria-pressed="true"],
 .date-chip.active {
   background: var(--accent);
@@ -331,7 +353,9 @@ i.ph { display: inline-block; vertical-align: -0.125em; flex: none; }
   font-weight: 600;
   transition: background-color var(--dur-1) var(--ease);
 }
-.filter-toggle:hover { background: var(--surface-3); }
+@media (hover: hover) {
+  .filter-toggle:not([aria-expanded="true"]):hover { background: var(--surface-3); }
+}
 .filter-toggle i.ph { font-size: 16px; }
 .filter-toggle .ft-caret { font-size: 14px; color: var(--text-3); }
 .filter-toggle[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent-text); }
@@ -373,7 +397,9 @@ i.ph { display: inline-block; vertical-align: -0.125em; flex: none; }
   transition: background-color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease);
 }
 .filter-chip i.ph { font-size: 16px; }
-.filter-chip:hover:not(:disabled) { border-color: var(--text-3); }
+@media (hover: hover) {
+  .filter-chip:not(:disabled):not([aria-pressed="true"]):hover { border-color: var(--text-3); }
+}
 .filter-chip[aria-pressed="true"] {
   background: var(--accent-soft);
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
@@ -435,7 +461,9 @@ i.ph { display: inline-block; vertical-align: -0.125em; flex: none; }
   vertical-align: 0;
   transition: background-color var(--dur-2) var(--ease);
 }
-.tab:hover { color: var(--text-2); }
+@media (hover: hover) {
+  .tab:not([aria-selected="true"]):not(.active):hover { color: var(--text-2); }
+}
 .tab[aria-selected="true"],
 .tab.active { color: var(--accent-text); }
 .tab[aria-selected="true"] i.ph,
@@ -460,7 +488,9 @@ i.ph { display: inline-block; vertical-align: -0.125em; flex: none; }
   transition: opacity var(--dur-2) var(--ease), transform var(--dur-2) var(--ease);
 }
 .fab i.ph { font-size: 22px; vertical-align: 0; }
-.fab:hover { background: var(--surface-2); }
+@media (hover: hover) {
+  .fab:hover { background: var(--surface-2); }
+}
 /* --sheet-visible(JS)이 없을 때의 대체값: 상태별 시트 높이 / fallback per sheet state when JS hasn't written --sheet-visible */
 #sheet.sheet-peek ~ .fab { --fab-base: calc(var(--nav-total) + var(--sheet-peek-h, 120px)); }
 #sheet.sheet-half ~ .fab { --fab-base: calc(var(--nav-total) + var(--sheet-avail) / 2); }
@@ -481,7 +511,9 @@ i.ph { display: inline-block; vertical-align: -0.125em; flex: none; }
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
-  body:not([data-view="map"]) .date-chip:hover { background: var(--surface-3); }
+  @media (hover: hover) {
+    body:not([data-view="map"]) .date-chip:not([aria-pressed="true"]):not(.active):hover { background: var(--surface-3); }
+  }
   body:not([data-view="map"]) .date-chip[aria-pressed="true"],
   body:not([data-view="map"]) .date-chip.active {
     background: var(--accent);
@@ -538,6 +570,10 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
 
 /* 3-7. 데스크톱 (≥900px): 오른쪽 패널 + 지도는 모든 탭에서 조작 가능(B1) / right panel; map usable in every tab (B1) */
 @media (min-width: 900px) {
+  /* 패널 맨 위 세그먼트 탭 줄 높이 — 60px − 테두리 1 − 위아래 6 → 트랙 47 → 탭 41px(≥40)
+     segmented bar height: 60 − 1 border − 2×6 padding = 47px track → 41px tabs (≥40) */
+  :root { --seg-bar-h: 60px; }
+
   #map { right: var(--panel-w); }
 
   #topbar {
@@ -552,8 +588,8 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
     left: auto;
     right: 0;
     width: var(--panel-w);
-    height: var(--nav-h);
-    padding: var(--sp-2) var(--sp-4);
+    height: var(--seg-bar-h);
+    padding: 6px var(--sp-4);
     border-top: 0;
     border-left: 1px solid var(--border);
     border-bottom: 1px solid var(--border);
@@ -561,14 +597,14 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   .bottom-nav::before {
     content: "";
     position: absolute;
-    inset: var(--sp-2) var(--sp-4);
+    inset: 6px var(--sp-4);
     border-radius: var(--r-md);
     background: var(--surface-2);
   }
   .tab {
     flex-direction: row;
     gap: 6px;
-    min-height: 0;
+    min-height: 40px;
     margin: 3px;
     border-radius: 9px;
     color: var(--text-2);
@@ -582,7 +618,9 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
     font-size: 18px;
     background: none;
   }
-  .tab:hover { color: var(--text); }
+  @media (hover: hover) {
+    .tab:not([aria-selected="true"]):not(.active):hover { color: var(--text); }
+  }
   .tab[aria-selected="true"],
   .tab.active {
     background: var(--seg-active);
@@ -594,7 +632,7 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
 
   /* 패널: 세그먼트 탭 아래 ~ 바닥, 상태 클래스 transform 무시 / panel below the tabs; state transforms ignored */
   #sheet {
-    top: var(--nav-h);
+    top: var(--seg-bar-h);
     bottom: 0;
     left: auto;
     right: 0;
@@ -611,6 +649,12 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
     right: calc(var(--panel-w) + 16px);
     bottom: 24px;
   }
+}
+/* 넓은 터치 화면(가로 태블릿 등): 손가락 기준 44px 탭 → 64 − 1 − 12 − 6 = 45px
+   wide touch screens (landscape tablets): finger-sized 45px tabs */
+@media (min-width: 900px) and (pointer: coarse) {
+  :root { --seg-bar-h: 64px; }
+  .tab { min-height: 44px; }
 }
 
 /* ─── 4. 컴포넌트 / Components ─── */
@@ -636,18 +680,22 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
 }
 .btn i.ph { font-size: 18px; vertical-align: 0; }
 .btn--primary { background: var(--accent); color: var(--on-accent); }
-.btn--primary:hover { filter: brightness(1.06); }
 .btn--secondary { background: var(--surface-2); color: var(--text); }
-.btn--secondary:hover { background: var(--surface-3); }
 .btn--ghost { background: transparent; border-color: var(--border-strong); color: var(--text-2); }
-.btn--ghost:hover { background: var(--surface-2); color: var(--text); }
 /* 브랜드 버튼은 하드코딩 예외 / brand buttons are the hard-coded exception */
 .btn--kakao { background: #FEE500; color: #191919; }
-.btn--kakao:hover { filter: brightness(0.97); }
-.btn--naver { background: #03C75A; color: #FFFFFF; }
-.btn--naver:hover { filter: brightness(0.95); }
+/* 네이버 브랜드 초록(#03C75A)은 흰 글자 2.25:1 → 같은 계열의 진한 초록. 흰 글자 4.75:1, hover #006E32 6.41:1
+   Naver brand green fails with white text (2.25:1) → deeper green of the same hue: 4.75:1, hover 6.41:1 */
+.btn--naver { background: #00853C; color: #FFFFFF; }
 .btn--danger { background: var(--danger); color: var(--on-danger); }
-.btn--danger:hover { filter: brightness(1.06); }
+@media (hover: hover) {
+  .btn--primary:hover { filter: brightness(1.06); }
+  .btn--secondary:hover { background: var(--surface-3); }
+  .btn--ghost:hover { background: var(--surface-2); color: var(--text); }
+  .btn--kakao:hover { filter: brightness(0.97); }
+  .btn--naver:hover { background: #006E32; }
+  .btn--danger:hover { filter: brightness(1.06); }
+}
 .btn--sm {
   min-height: 36px;
   padding: 6px var(--sp-3);
@@ -655,12 +703,17 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   font-size: var(--fs-meta);
 }
 .btn--sm i.ph { font-size: 16px; }
+/* 버튼 묶음 — 한 줄에 2개씩. 개수가 홀수면 첫 버튼(주된 동작: 길찾기 등)이 한 줄을 다 쓰고 나머지가 짝을 이룬다
+   → 마지막 버튼이 반 폭으로 홀로 남지 않는다 (V5). 넓은 패널(≥560px)에선 한 줄에 다 놓는다(아래 @container).
+   Two per row; with an odd count the first (main) action spans the row so no half-width orphan is left. */
 .btn-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: var(--sp-2);
   margin-top: var(--sp-5);
 }
+.btn-row > .btn { flex: 1 1 calc(50% - var(--sp-2) / 2); min-width: 0; }
+.btn-row > .btn:first-child:nth-last-child(odd) { flex-basis: 100%; }
 
 /* 4-2. 작은 상태 라벨 / Badges */
 .badge {
@@ -753,9 +806,11 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
 .today-nav-chip i.ph,
 .course-filter-chip i.ph,
 .blog-filter-chip i.ph { font-size: 16px; vertical-align: 0; }
-.today-nav-chip:hover,
-.course-filter-chip:hover,
-.blog-filter-chip:hover { background: var(--surface-3); color: var(--text); }
+@media (hover: hover) {
+  .today-nav-chip:hover,
+  .course-filter-chip:not(.active):not([aria-pressed="true"]):not(:disabled):hover,
+  .blog-filter-chip:not(.active):not([aria-pressed="true"]):hover { background: var(--surface-3); color: var(--text); }
+}
 .course-filter-chip.active,
 .course-filter-chip[aria-pressed="true"],
 .blog-filter-chip.active,
@@ -763,6 +818,9 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   background: var(--accent);
   color: var(--on-accent);
 }
+/* 0건 코스 칩 — 지도 필터 칩(.filter-chip.is-empty)과 같은 표현 / empty course chip, same as the map filter chips */
+.course-filter-chip.is-empty,
+.course-filter-chip:disabled { opacity: 0.4; cursor: not-allowed; }
 
 /* 4-5. 더 보기 / Show more — 기존 훅 클래스(chip-more 등) + .more-btn (B9) */
 .more-btn {
@@ -782,7 +840,9 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   transition: background-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
 }
 .more-btn i.ph { font-size: 16px; vertical-align: 0; }
-.more-btn:hover { background: var(--surface-3); color: var(--text); }
+@media (hover: hover) {
+  .more-btn:hover { background: var(--surface-3); color: var(--text); }
+}
 
 /* 4-6. 카드 / Cards — surface + 1px border + 16px 반경, 왼쪽 색줄 없음 */
 .card-list {
@@ -843,12 +903,14 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
 .blog-card {
   transition: border-color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease), background-color var(--dur-1) var(--ease);
 }
-.hero-card:hover,
-.new-card:hover,
-.content-card:hover,
-.course-card[data-uc]:hover,
-.galmaet-course:hover,
-.blog-card:hover { border-color: var(--border-strong); }
+@media (hover: hover) {
+  .hero-card:hover,
+  .new-card:hover,
+  .content-card:hover,
+  .course-card[data-uc]:not(.active):hover,
+  .galmaet-course:hover,
+  .blog-card:hover { border-color: var(--border-strong); }
+}
 
 /* 지도 탭 안내 카드 / map-tab hint */
 .map-hint {
@@ -912,7 +974,8 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   border-top: 8px solid var(--bg);
 }
 .today-nav + .highlight-section,
-.highlight-hero + .highlight-section { border-top: 0; }
+.highlight-hero + .highlight-section,
+.ai-pick + .highlight-section { border-top: 0; }   /* 제목·바로가기·AI 추천·첫 섹션은 한 덩어리 / header group, no band */
 .highlight-section:has(+ .urgent-alert) { padding-bottom: var(--sp-4); }
 .highlight-section:has(+ .narrative-hero) { border-bottom: 8px solid var(--bg); }
 
@@ -956,7 +1019,9 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   font-weight: 600;
   text-decoration: none;
 }
-.hs-note a:hover { text-decoration: underline; }
+@media (hover: hover) {
+  .hs-note a:hover { text-decoration: underline; }
+}
 
 /* 추천 Top — 가로 카드 / Top picks: horizontal cards */
 .hero-grid {
@@ -1094,11 +1159,24 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   font-size: var(--fs-caption);
   font-weight: 600;
 }
+/* '+N건 더' — '사전 예약' 섹션으로 이동하는 줄 버튼(목록 줄과 같은 48px·오른쪽 화살표) / row button to the reservation section */
 .urg-more {
-  padding: var(--sp-2) 0 var(--sp-3);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  width: 100%;
+  min-height: 48px;
+  padding: var(--sp-2) 0;
   border-top: 1px solid var(--line-on-tint);
   color: var(--text-2);
   font-size: var(--fs-meta);
+  font-weight: 600;
+  text-align: left;
+}
+.urg-more i.ph { flex: none; font-size: 16px; color: var(--text-3); vertical-align: 0; }
+@media (hover: hover) {
+  .urg-more:hover { color: var(--text); }
 }
 
 /* AI 추천 — accent-soft 면 하나 / AI pick: one accent-soft surface */
@@ -1162,7 +1240,9 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   text-decoration-thickness: 1.5px;
   text-underline-offset: 3px;
 }
-.ai-link:hover { color: var(--accent-text); }
+@media (hover: hover) {
+  .ai-link:hover { color: var(--accent-text); }
+}
 .ai-courses { margin-top: var(--sp-1); border-top: 1px solid var(--line-on-tint); }
 .ai-course + .ai-course { border-top: 1px solid var(--line-on-tint); }
 .ai-course > summary {
@@ -1311,6 +1391,17 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
 .mishik-extra { display: flex; flex-direction: column; }
 .nearby-extra > .popular-card:first-child,
 .mishik-extra > .popular-card:first-child { border-top: 1px solid var(--border); }
+/* '전체 N곳 구별로 보기' = 보조 동작 → 채움 없는 글자 버튼(높이 44 유지). 주 동작 '+N곳 더 보기'(.more-btn 채움)보다 한 단계 낮게 (V6)
+   secondary action: unfilled text button, one step below the filled "+N more" button; still 44px tall */
+.more-btn.mishik-all-toggle {
+  margin-top: var(--sp-1);
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--fs-meta);
+}
+@media (hover: hover) {
+  .more-btn.mishik-all-toggle:hover { background: var(--surface-2); color: var(--text); }
+}
 .mishik-all { margin-top: var(--sp-2); }
 .mishik-gu-group { margin-top: var(--sp-5); }
 .mishik-gu-head {
@@ -1422,6 +1513,8 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
 /* '그 외 행사' 배지 폭 고정 → 제목 세로줄 정렬 / fixed badge column so titles line up */
 .tail-section .chip-d { flex-basis: 96px; }
 .chip.is-active .chip-d { background: var(--accent-soft); color: var(--accent-text); }
+/* 진행 중 + 남은 날 0~3(오늘 종료·D-1~D-3) = 마감 임박 (chipHTML 이 붙임) / ongoing, ends within 3 days */
+.chip.is-active .chip-d.chip-d--ending { background: var(--danger-soft); color: var(--danger); }
 /* 사전예약 D-day 의미색: D-7 이내 위험 · D-14 주의 · D-30 기본 / reservation urgency colours */
 .chip-d.chip-d-d-7 { background: var(--danger-soft); color: var(--danger); }
 .chip-d.chip-d-d-14 { background: var(--warning-soft); color: var(--warning); }
@@ -1487,7 +1580,9 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   cursor: pointer;
 }
 .sm-where { color: var(--text-3); font-size: var(--fs-meta); }
-.season-item:hover { color: var(--accent-text); }
+@media (hover: hover) {
+  .season-item:hover { color: var(--accent-text); }
+}
 
 /* 이달의 이야기 — accent-soft 면 하나 / story of the month */
 .narrative-hero {
@@ -1632,7 +1727,9 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   transition: background-color var(--dur-1) var(--ease);
 }
 .detail-back i.ph { font-size: 22px; vertical-align: 0; }
-.detail-back:hover { background: var(--surface-2); }
+@media (hover: hover) {
+  .detail-back:hover { background: var(--surface-2); }
+}
 
 /* 상세 본문은 평평하게(테두리 없는 면) / the detail body is flat — no card chrome */
 :is(.card-list, .detail-view) > .detail-card {
@@ -1739,7 +1836,9 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   font-weight: 600;
   text-decoration: none;
 }
-.foodie-story-link a:hover { text-decoration: underline; }
+@media (hover: hover) {
+  .foodie-story-link a:hover { text-decoration: underline; }
+}
 .foodie-story-link strong { color: inherit; }
 
 /* 영업·휴무·요금 등 정의 목록 / definition rows */
@@ -1804,7 +1903,9 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   font-weight: 600;
   text-decoration: none;
 }
-.venue-event-meta a:hover { text-decoration: underline; }
+@media (hover: hover) {
+  .venue-event-meta a:hover { text-decoration: underline; }
+}
 .venue-event-d {
   padding: 1px var(--sp-2);
   border-radius: var(--r-pill);
@@ -2027,7 +2128,9 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   text-decoration: none;
   transition: background-color var(--dur-1) var(--ease);
 }
-.course-link:hover { background: var(--surface-3); }
+@media (hover: hover) {
+  .course-link:hover { background: var(--surface-3); }
+}
 .course-link i.ph { font-size: 16px; vertical-align: 0; }
 .course-card.active {
   border-color: var(--accent);
@@ -2172,7 +2275,9 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   text-decoration: none;
   white-space: nowrap;
 }
-.blog-card-readmore:hover { text-decoration: underline; }
+@media (hover: hover) {
+  .blog-card-readmore:hover { text-decoration: underline; }
+}
 .blog-card-readmore i.ph { font-size: 16px; vertical-align: 0; }
 .blog-card-expand-btn {
   padding: 0 var(--sp-3);
@@ -2180,7 +2285,9 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   background: var(--surface-2);
   text-decoration: none;
 }
-.blog-card-expand-btn:hover { background: var(--surface-3); text-decoration: none; }
+@media (hover: hover) {
+  .blog-card-expand-btn:hover { background: var(--surface-3); text-decoration: none; }
+}
 
 /* 5-6. 시트 바닥글 / Sheet footer — 설치·신선도·크레딧 */
 .sheet-footer {
@@ -2202,7 +2309,9 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   text-align: left;
   transition: background-color var(--dur-1) var(--ease);
 }
-.install-btn:hover { background: var(--surface-3); }
+@media (hover: hover) {
+  .install-btn:hover { background: var(--surface-3); }
+}
 .install-btn i.ph { grid-area: icon; font-size: 24px; color: var(--accent-text); vertical-align: 0; }
 .install-btn .install-label { grid-area: label; font-size: var(--fs-body); font-weight: 700; }
 .install-btn .install-sub { grid-area: sub; color: var(--text-3); font-size: var(--fs-meta); }
@@ -2230,7 +2339,9 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   text-align: left;
   transition: background-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
 }
-.freshness:hover { background: var(--surface-2); color: var(--text-2); }
+@media (hover: hover) {
+  .freshness:hover { background: var(--surface-2); color: var(--text-2); }
+}
 .freshness-dot {
   flex: none;
   width: 8px;
@@ -2334,7 +2445,9 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   font-weight: 600;
   text-align: center;
 }
-.iim-close:hover { filter: brightness(1.06); }
+@media (hover: hover) {
+  .iim-close:hover { filter: brightness(1.06); }
+}
 
 /* ─── 6. 컨테이너 쿼리 — 뷰포트가 아니라 패널(.sheet-body) 폭 기준 (B6) / Container queries on panel width ─── */
 @container panel (min-width: 560px) {
@@ -2343,6 +2456,10 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   .hero-grid > .hero-card:first-child .hc-media { flex-basis: 136px; }
   .new-grid,
   .new-extra { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  /* 넓은 패널: 버튼(최대 4개)을 한 줄에 같은 폭으로 / wide panel: all buttons on one row */
+  .btn-row { flex-wrap: nowrap; }
+  .btn-row > .btn,
+  .btn-row > .btn:first-child:nth-last-child(odd) { flex: 1 1 0; }
 }
 @container panel (min-width: 640px) {
   /* 읽을거리 2열 매거진 / two-column magazine */
