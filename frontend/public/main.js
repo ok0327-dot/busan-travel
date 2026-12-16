@@ -291,23 +291,19 @@ function classifyPoi(poi, target) {
   return classifyFestival(poi, target);
 }
 
-function applyDateFilter(target) {
+// render=false 면 마커·배지만 갱신하고 목록은 그리지 않는다 (init 이 setViewMode 로 한 번만 그리도록).
+function applyDateFilter(target, { render = true } = {}) {
+  const prevIso = currentTargetDate ? _localIso(currentTargetDate) : null;
   currentTargetDate = target;
 
-  // 지도 마커 — festival/exhibition/performance 세 카테고리 모두 날짜 필터 적용
-  // exhibition/performance 는 venue 그룹이므로 classifyPoi 가 그룹 내 집계
+  // 지도 마커 — festival/exhibition/performance 세 카테고리 모두 날짜 필터 적용 (_markersToShow)
+  // exhibition/performance 는 venue 그룹이므로 classifyPoi 가 그룹 내 집계. 필터 칩이 꺼진 카테고리는 올리지 않는다.
   for (const cat of ["festival", "exhibition", "performance"]) {
     const clusterer = clusterers[cat];
     if (!clusterer) continue;
-    const showMarkers = [];
-    for (const { marker, poi } of allMarkers[cat] || []) {
-      const kind = classifyPoi(poi, target);
-      if (kind === "active")        { showMarkers.push(marker); marker.setOpacity(1.0); }
-      else if (kind === "upcoming") { showMarkers.push(marker); marker.setOpacity(0.55); }
-      else if (kind === "unknown")  { showMarkers.push(marker); marker.setOpacity(0.55); }
-    }
+    const showMarkers = _markersToShow(cat, target);
     clusterer.clear();
-    clusterer.addMarkers(showMarkers);
+    if (_categoryOn(cat)) clusterer.addMarkers(showMarkers);
   }
 
   // Phase 3: 시트·배지 카운트는 좌표 無 이벤트 포함 전체 기준
@@ -324,7 +320,15 @@ function applyDateFilter(target) {
 
   renderDateBadge(target, active, upcoming);
   const isMapView = !document.body.classList.contains("view-read") && !document.body.classList.contains("view-course");
-  if (isMapView) renderTodayHighlights(target);
+  if (render && isMapView) {
+    renderTodayHighlights(target);
+    _afterTodayListRender();   // 같은 날짜면 펼침 복원, 다른 날짜면 펼침 기억을 비움
+    // 다른 날짜면 새 목록이니 맨 위부터, 같은 날짜면 보던 위치 그대로
+    const view = _currentView();
+    if (_localIso(target) !== prevIso) _scrollByView[view] = 0;
+    _restoreScroll(_scrollByView[view] || 0);
+  }
+  _saveUiState();
 }
 
 // ───────── 날씨 배지 (지도 level <= 5 에서 festival/beach 에만) ─────────
@@ -459,40 +463,406 @@ function imageTag(url, cls = "card-image") {
 function _detailHeader() {
   return `<div class="detail-header"><button class="detail-back" type="button" aria-label="목록으로 돌아가기">${icon("ph-caret-left")}<span>목록</span></button></div>`;
 }
-function _bindDetailBack() {
-  const btn = $list.querySelector(".detail-back");
-  if (btn) btn.addEventListener("click", () => {
-    clearSelectedOnMap();   // 목록으로 돌아가면 선택 위치 핀 제거
-    const view = document.body.dataset.view || "map";
-    if (view === "course") renderCourseList();
-    else if (view === "read") renderBlogFeed();
-    else renderTodayHighlights(currentTargetDate);
-    // sheet peek 복귀
-    const sheet = document.getElementById("sheet");
-    if (sheet?.classList.contains("sheet-full")) sheet.classList.replace("sheet-full", "sheet-half");
-  });
+
+// ───────── 상세 보기 · 방문 기록(history) · 보던 위치 기억 (2026-12 UI 리프레시 ②) ─────────
+// 상세는 #detail-view 에 그리고 목록(#card-list = $list)은 hidden 으로 숨기기만 한다 → 닫으면 펼친 '더 보기'·스크롤이 그대로.
+// 사용자가 연 상세는 history.pushState 로 엔트리를 남긴다 → 폰 뒤로가기 = 목록으로 (사이트를 떠나지 않음).
+// 보던 탭·날짜·스크롤·펼침·상세는 sessionStorage(+ 30분짜리 localStorage) "bt:ui:v1" 에 저장해 새로고침·앱 재시작 후 복원.
+// Details render into #detail-view while $list is only hidden; user-opened details push a history entry;
+// view/date/scroll/expanded/detail persist in "bt:ui:v1" (sessionStorage, plus a 30-min localStorage copy).
+const $detail = document.getElementById("detail-view");
+const UI_STATE_KEY = "bt:ui:v1";
+const UI_STATE_TTL_MS = 30 * 60 * 1000;   // localStorage 값은 30분 이내만 (홈 화면 앱이 다시 시작된 경우)
+const _VIEWS = ["today", "map", "course", "read"];
+// 열린 상세: key(history·복원용 식별자) · url · 연 뷰 · 닫을 때 포커스를 돌려줄 목록 요소 · seq(늦게 끝난 비동기 열기 무시)
+const _detail = { open: false, key: null, url: null, view: null, opener: null, seq: 0 };
+const _scrollByView = { today: 0, map: 0, course: 0, read: 0 };   // 뷰별 .sheet-body scrollTop
+const _detailOpeners = new Map();      // key → 같은 상세를 다시 그리는 함수 (popstate 로 되돌아올 때)
+const _detailObjKeys = new WeakMap();  // 경로가 없는 원본 객체 → "obj:n"
+const _detailStrKeys = new Map();      // 경로가 없는 문자열 식별자(제철 항목) → "obj:n"
+let _detailObjSeq = 0;
+let _detailCtx = { origin: "user", keepScroll: false };  // 다음 상세 열기의 출처 — _withDetailCtx 로만 바꾼다
+let _expanded = new Set();     // 오늘 목록에서 펼친 '더 보기' 버튼의 data-more-key
+let _expandedFor = null;       // _expanded 가 속한 날짜 (YYYY-MM-DD) — 날짜가 바뀌면 비운다
+let _uiReady = false;          // init 복원이 끝나기 전에는 저장하지 않는다 (복원 전 값으로 덮어쓰기 방지)
+let _pendingAfterBack = null;  // push 한 상세를 history 로 닫은 뒤(popstate) 실행할 동작 — 탭 전환·날짜 변경
+let _pendingTimer = 0;
+let _backInFlight = false;     // 뒤로 버튼 연타로 history.back() 이 두 번 나가 사이트를 떠나는 것 방지
+let _scrollGen = 0;            // 스크롤 복원 세대 — 늦게 도착한 rAF 가 더 새 복원을 덮지 않게
+let _scrollLock = false;       // 복원 중에는 scroll 이벤트가 저장값을 덮지 않게
+let _lastListTap = null;       // 목록에서 마지막으로 누른 요소 {el, t} (Safari 는 버튼 클릭에 포커스를 주지 않는다)
+
+function _sheetBody() { return document.querySelector("#sheet .sheet-body"); }
+function _currentView() { return document.body.dataset.view || "today"; }
+// 목록 기본 URL — "/" + 뷰 해시 (지도 뷰는 해시 없음, 탭 핸들러와 같은 규칙) / list URL for a view
+function _baseUrl(view = _currentView()) {
+  return "/" + location.search + (view !== "map" ? "#" + view : "");
+}
+function _isDetailPath(p) {
+  return /^\/(poi|festival)\/\d+$/.test(p) || /^\/content\/[a-z0-9_-]+$/.test(p);
+}
+// fn 안에서 열리는 상세의 출처를 정한다 — "user"(push) · "pop"(history 그대로) · "route"(직접 링크: replace).
+// keepScroll=true 면 열 때 목록 스크롤 저장값을 덮지 않는다 (init 복원 — 저장된 값이 이미 들어 있음).
+function _withDetailCtx(ctx, fn) {
+  const prev = _detailCtx;
+  _detailCtx = { origin: "user", keepScroll: false, ...ctx };
+  try { return fn(); } finally { _detailCtx = prev; }
+}
+
+// .sheet-body 를 top 으로 — 바로 한 번, rAF 두 번 뒤 다시. top>0 이면 1.5초 동안 매 프레임 붙잡아 둔다:
+// 새로고침 직후엔 이미지가 늦게 뜨거나 실패해(onerror 로 숨김) 위쪽 높이가 바뀌고, 브라우저 스크롤 앵커링이 위치를 옮긴다.
+// 픽셀 값을 붙잡아 두면 레이아웃이 자리 잡았을 때 새로고침 전과 같은 화면이 된다. 사용자가 손대면(_cancelScrollRestore) 바로 놓는다.
+// Set the scroller now and after two frames; for top>0 keep re-applying for 1.5s (late/failed images + scroll anchoring
+// shift it), released immediately on any user input.
+function _restoreScroll(top) {
+  const body = _sheetBody();
+  if (!body) return;
+  const gen = ++_scrollGen;
+  _scrollLock = true;
+  body.scrollTop = top;
+  const holdUntil = performance.now() + (top > 0 ? 1500 : 0);
+  let frames = 0;
+  const step = () => {
+    if (gen !== _scrollGen) return;
+    if (Math.abs(body.scrollTop - top) > 1) body.scrollTop = top;
+    frames++;
+    if (frames < 2 || performance.now() < holdUntil) requestAnimationFrame(step);
+    else _scrollLock = false;
+  };
+  requestAnimationFrame(step);
+}
+// 사용자 입력(휠·터치·포인터·키) → 진행 중인 스크롤 복원을 놓는다 / user input releases a pending restore
+function _cancelScrollRestore() {
+  if (!_scrollLock) return;
+  _scrollGen++;
+  _scrollLock = false;
+  const body = _sheetBody();
+  if (body && !_detail.open) _scrollByView[_currentView()] = body.scrollTop;
+}
+
+// 상세의 history key·URL. 데이터에서 id 로 다시 찾을 수 있는 장소·행사만 /poi · /festival 경로(routeFromPath 가 처리),
+// 그 밖(블로그·venue 묶음·미식·별표·해변 등)은 이 세션 메모리 레지스트리 키 obj:n + 현재 URL.
+// History key/URL: routable places/events get /poi · /festival; everything else an in-memory obj:n key.
+function _detailKeyFor(poi) {
+  const id = poi?.id;
+  if (Number.isInteger(id) && !poi.isVenueGroup && poi.category !== "blog" && poi.category !== "blog_post") {
+    if (["festival", "exhibition", "performance"].includes(poi.category)) {
+      if ((window.__data?.allEventPoi || []).some(x => x.id === id)) return { key: `festival:${id}`, url: `/festival/${id}` };
+    } else if ((window.__data?.places?.places || []).some(x => x.id === id)) {
+      return { key: `poi:${id}`, url: `/poi/${id}` };
+    }
+  }
+  return { key: _memKey(poi), url: null };
+}
+function _memKey(ref) {
+  const store = ref && typeof ref === "object" ? _detailObjKeys : _detailStrKeys;
+  let key = store.get(ref);
+  if (!key) { key = `obj:${++_detailObjSeq}`; store.set(ref, key); }
+  return key;
+}
+
+// 상세 열기 — 모든 상세 렌더러(showDetail 의 모든 분기 · showSeasonalDetail · showContentDetail)가 거친다.
+// opts: key · url(없으면 현재 URL 유지) · reopen(popstate 로 돌아올 때 다시 그리는 함수) · origin · keepScroll (생략 시 _detailCtx)
+// Open a detail: hide the list (not re-rendered), show #detail-view at scrollTop 0, record history, focus the back button.
+function openDetail(html, { key = null, url = null, reopen = null, origin, keepScroll } = {}) {
+  if (!$detail) return;
+  origin = origin || _detailCtx.origin;
+  keepScroll = keepScroll ?? _detailCtx.keepScroll;
+  const body = _sheetBody();
+  const view = _currentView();
+  const wasOpen = _detail.open;
+  const prevKey = _detail.key;
+  if (!wasOpen) {
+    if (!keepScroll && body && !_scrollLock) _scrollByView[view] = body.scrollTop;
+    const active = document.activeElement;
+    const tap = _lastListTap && performance.now() - _lastListTap.t < 1500 ? _lastListTap.el : null;
+    _detail.opener = active && active !== $list && $list.contains(active) ? active
+      : tap && $list.contains(tap) ? tap : null;
+    _detail.view = view;
+  }
+  _lastListTap = null;
+  if (key && reopen) _detailOpeners.set(key, reopen);
+  _detail.seq++;   // 진행 중이던 다른 비동기 열기(콘텐츠 fetch)는 무효
+  _detail.open = true;
+  _detail.key = key;
+  _detail.url = url;
+  $list.hidden = true;
+  $detail.innerHTML = html;
+  $detail.hidden = false;
+  document.body.classList.add("detail-open");
+  _restoreScroll(0);   // 상세는 맨 위부터 (진행 중이던 목록 스크롤 복원도 취소)
+  $detail.querySelector(".detail-back")?.addEventListener("click", _onDetailBack);
+  // 지도 탭 peek 이면 half 로 올려 상세가 보이게
+  const sheet = document.getElementById("sheet");
+  if (sheet?.classList.contains("sheet-peek")) sheet.classList.replace("sheet-peek", "sheet-half");
+
+  if (key) {
+    const st = history.state;
+    if (origin === "user") {
+      if (!(wasOpen && prevKey === key)) {   // 같은 상세를 다시 누른 경우엔 엔트리를 늘리지 않는다
+        const depth = st?.bt === "detail" && st.pushed ? (st.depth || 1) + 1 : 1;
+        history.pushState({ bt: "detail", key, pushed: true, depth }, "", url || location.href);
+      }
+    } else if (origin === "route") {
+      // 직접 링크(/poi/123 등)로 들어옴 — 엔트리를 늘리지 않는다. 이미 push 된 엔트리 위였다면 그 표시는 유지.
+      const keep = st?.bt === "detail" && st.pushed;
+      history.replaceState({ bt: "detail", key, pushed: !!keep, depth: keep ? st.depth || 1 : 0 }, "", url || location.href);
+    }
+    // "pop": 이미 그 history 엔트리 위에 있다 — 건드리지 않는다
+  }
+  $detail.querySelector(".detail-back")?.focus({ preventScroll: true });
+  _saveUiState();
+}
+
+// 상세 닫기 — 목록은 다시 그리지 않고 보이기만 한다(펼침 유지). 스크롤은 열기 전 값으로, 포커스는 연 카드로.
+// Close the detail: unhide the untouched list, restore its scroll (now + after rAF), clear the map pin, refocus the opener.
+function closeDetail({ restoreFocus = true } = {}) {
+  if (!_detail.open || !$detail) return false;
+  _detail.seq++;
+  _detail.open = false;
+  _detail.key = null;
+  _detail.url = null;
+  $detail.hidden = true;
+  $detail.innerHTML = "";
+  $list.hidden = false;
+  document.body.classList.remove("detail-open");
+  clearSelectedOnMap();   // 목록으로 돌아가면 선택 위치 핀 제거
+  const sheet = document.getElementById("sheet");
+  if (_currentView() === "map" && sheet?.classList.contains("sheet-full")) sheet.classList.replace("sheet-full", "sheet-half");
+  _restoreScroll(_scrollByView[_currentView()] || 0);
+  const opener = _detail.opener;
+  _detail.opener = null;
+  if (restoreFocus && opener?.isConnected && !$list.hidden) {
+    try { opener.focus({ preventScroll: true }); } catch { /* 포커스 불가 요소 */ }
+  }
+  _saveUiState();
+  return true;
+}
+
+// 목록을 새로 그리기 직전 — 열린 상세를 닫는다. push 된 상세 엔트리 위였다면 주소도 목록으로.
+// Called before any list render (today/read/course/map hint): an open detail closes first.
+function _closeDetailForListRender() {
+  if (!_detail.open) return;
+  closeDetail({ restoreFocus: false });
+  if (history.state?.bt === "detail") history.replaceState({ bt: "list" }, "", _baseUrl());
+}
+
+// 상세 머리의 "목록" 버튼 — 우리가 push 한 엔트리면 history.back()(폰 뒤로가기와 같은 길),
+// 직접 링크로 들어온 상세면 닫고 주소를 목록으로 바꾼다.
+function _onDetailBack() {
+  const st = history.state;
+  if (st?.bt === "detail" && st.pushed) {
+    if (_backInFlight) return;
+    _backInFlight = true;
+    setTimeout(() => { _backInFlight = false; }, 1000);
+    history.back();
+    return;
+  }
+  closeDetail();
+  history.replaceState({ bt: "list" }, "", _baseUrl());
+}
+
+// 탭 전환·날짜 변경 같은 동작 전에 상세를 닫는다. push 한 상세면 history 로 그만큼 되돌아간 뒤(popstate) 실행 →
+// 죽은 '뒤로' 엔트리를 남기지 않는다. / Run fn after the open detail is closed; pushed details are unwound via history.
+function _runAfterDetailClosed(fn) {
+  const st = history.state;
+  if (_detail.open && st?.bt === "detail" && st.pushed) {
+    const first = !_pendingAfterBack;
+    _pendingAfterBack = fn;   // 연타면 마지막 동작만
+    if (first) {
+      clearTimeout(_pendingTimer);
+      _pendingTimer = setTimeout(_flushPendingAfterBack, 700);   // popstate 가 오지 않으면(드묾) 그냥 진행
+      history.go(-(st.depth || 1));
+    }
+    return;
+  }
+  if (_detail.open) {
+    closeDetail({ restoreFocus: false });
+    if (history.state?.bt === "detail") history.replaceState({ bt: "list" }, "", _baseUrl());
+  }
+  fn();
+}
+function _flushPendingAfterBack() {
+  clearTimeout(_pendingTimer);
+  const fn = _pendingAfterBack;
+  _pendingAfterBack = null;
+  if (!fn) return;
+  if (_detail.open) closeDetail({ restoreFocus: false });
+  // 아직 상세 엔트리 위라면(타이머로 진행했거나 depth 가 어긋남) 주소를 목록으로
+  if (history.state?.bt === "detail") history.replaceState({ bt: "list" }, "", _baseUrl());
+  fn();
+}
+
+// key 로 상세를 다시 연다 (이 세션 레지스트리 → 없으면 데이터에서 id 로). 못 열면 false.
+// Reopen a detail by key: session registry first, then poi:/festival:/content: lookups.
+function _reopenDetail(key, ctx) {
+  if (!key) return false;
+  const fn = _detailOpeners.get(key);
+  if (fn) { _withDetailCtx(ctx, fn); return true; }
+  let m = /^poi:(\d+)$/.exec(key);
+  if (m) {
+    const poi = (window.__data?.places?.places || []).find(x => x.id === Number(m[1]));
+    if (!poi) return false;
+    _withDetailCtx(ctx, () => showDetail(poi));
+    return true;
+  }
+  m = /^festival:(\d+)$/.exec(key);
+  if (m) {
+    const ev = (window.__data?.allEventPoi || []).find(x => x.id === Number(m[1]));
+    if (!ev) return false;
+    _withDetailCtx(ctx, () => showDetail(ev));
+    return true;
+  }
+  m = /^content:([a-z0-9_-]+)$/.exec(key);
+  if (m) {
+    _withDetailCtx(ctx, () => showContentDetail(m[1]));
+    return true;
+  }
+  return false;
+}
+
+// 뒤로/앞으로 — state 가 상세면 key 로 다시 열고(push 없이), 아니면 경로대로(routeFromPath: 상세 경로면 열고 그 밖은 닫기).
+function _onPopState(e) {
+  _backInFlight = false;
+  if (_pendingAfterBack) { _flushPendingAfterBack(); return; }
+  const st = e.state;
+  if (st?.bt === "detail") {
+    if (_reopenDetail(st.key, { origin: "pop" })) return;
+    if (routeFromPath({ origin: "pop" })) return;
+    closeDetail();   // 다시 열 수 없는 엔트리(새로고침으로 메모리 레지스트리가 비었음) → 목록으로
+    history.replaceState({ bt: "list" }, "", _baseUrl());
+    return;
+  }
+  routeFromPath({ origin: "pop" });
+  const hashView = (location.hash || "").slice(1);
+  if (_VIEWS.includes(hashView) && hashView !== _currentView()) setViewMode(hashView);
+}
+
+// 오늘 목록을 그린 직후 — 같은 날짜로 다시 그린 것이면 펼쳤던 '더 보기'를 다시 펼친다(버튼 프로그램 클릭), 날짜가 바뀌었으면 비운다.
+// After a today-list render: re-expand remembered "show more" sections for the same date, else forget them.
+function _afterTodayListRender() {
+  const iso = _localIso(currentTargetDate);
+  if (_expandedFor !== iso) {
+    _expanded = new Set();
+    _expandedFor = iso;
+    return;
+  }
+  for (const k of [..._expanded]) {
+    const btn = $list.querySelector(`.more-btn[data-more-key="${k}"]`);
+    if (btn && btn.getAttribute("aria-expanded") !== "true") btn.click();
+  }
+}
+
+// 지금 화면 상태를 sessionStorage 와 localStorage 에 같은 값으로 저장.
+// 스크롤 값은 여기서 읽지 않는다 — 렌더 도중(새 목록, 아직 복원 전)에 불리면 0 으로 덮기 때문.
+// _scrollByView 는 scroll 리스너·setViewMode·openDetail 이 그때그때 채운다.
+function _saveUiState() {
+  if (!_uiReady) return;
+  const view = _currentView();
+  const iso = currentTargetDate ? _localIso(currentTargetDate) : null;
+  const state = {
+    v: 1, t: Date.now(), view,
+    preset: document.querySelector(".date-chip.active[data-preset]")?.dataset.preset || null,
+    date: iso,
+    scroll: { ..._scrollByView },
+    detail: _detail.open && _detail.key ? { key: _detail.key, url: _detail.url } : null,
+    expanded: _expandedFor === iso ? [..._expanded] : [],
+  };
+  const json = JSON.stringify(state);
+  try { sessionStorage.setItem(UI_STATE_KEY, json); } catch { /* 저장 불가(사파리 개인정보 보호 등) */ }
+  try { localStorage.setItem(UI_STATE_KEY, json); } catch { /* 저장 불가 */ }
+}
+// 복원할 상태 — sessionStorage 우선, 없으면 30분 이내의 localStorage. 형식이 다르면 null.
+function _loadUiState() {
+  const parse = (s) => {
+    try { const o = JSON.parse(s); return o && o.v === 1 && typeof o === "object" ? o : null; } catch { return null; }
+  };
+  let st = null;
+  try { st = parse(sessionStorage.getItem(UI_STATE_KEY)); } catch { /* 접근 불가 */ }
+  if (!st) {
+    let ls = null;
+    try { ls = parse(localStorage.getItem(UI_STATE_KEY)); } catch { /* 접근 불가 */ }
+    if (ls && Date.now() - (Number(ls.t) || 0) < UI_STATE_TTL_MS) st = ls;
+  }
+  return st;
+}
+// 첫 화면 날짜 — 저장된 preset 이 있으면 그것. 직접 고른 날짜는 같은 날 저장분이고 지나지 않았을 때만,
+// 다른 날로 넘어갔으면 날짜는 버리고 preset 만 (직접 선택이면 기본 preset).
+function _initialDate(saved) {
+  const today = _localIso(new Date());
+  const sameDay = !!saved?.t && _localIso(new Date(saved.t)) === today;
+  const p = saved?.preset;
+  if (p === "custom" && sameDay && /^\d{4}-\d{2}-\d{2}$/.test(saved.date || "") && saved.date >= today) {
+    return { preset: "custom", target: parseDate(saved.date) };
+  }
+  if (p && p !== "custom" && resolvePreset(p)) return { preset: p, target: resolvePreset(p) };
+  const d = defaultPreset();
+  return { preset: d, target: resolvePreset(d) || new Date() };
+}
+// init 마지막 — 상세 복원: ① 새로고침된 상세 엔트리(history.state) ② 직접 링크 경로 ③ 저장된 poi:/festival:/content: key.
+// 다시 열 수 없는 상세 엔트리면 주소를 목록으로 바꾼다.
+function _restoreDetailAtInit(saved) {
+  const st = history.state;
+  let opened = false;
+  if (st?.bt === "detail") opened = _reopenDetail(st.key, { origin: "pop", keepScroll: true });
+  if (!opened) opened = routeFromPath({ origin: "route", keepScroll: true });   // /area 는 지도만 옮기고 false
+  const savedKey = saved?.detail?.key || "";
+  if (!opened && st?.bt !== "detail" && !_isDetailPath(location.pathname) && /^(poi|festival|content):/.test(savedKey)) {
+    // 목록 엔트리 위에 push → 뒤로가기 = 목록 (앱을 닫지 않음)
+    history.replaceState({ bt: "list" }, "", location.href);
+    opened = _reopenDetail(savedKey, { origin: "user", keepScroll: true });
+  }
+  if (opened) return;
+  if (st?.bt === "detail" || _isDetailPath(location.pathname)) history.replaceState({ bt: "list" }, "", _baseUrl());
+  else if (st?.bt !== "list") history.replaceState({ bt: "list" }, "", location.href);
+}
+// 스크롤·펼침·상세를 기억하는 리스너들 (init 에서 한 번). unload/beforeunload 는 쓰지 않는다(bfcache).
+function _bindUiState() {
+  const body = _sheetBody();
+  let timer = 0;
+  body?.addEventListener("scroll", () => {
+    if (_scrollLock) return;
+    if (!_detail.open) _scrollByView[_currentView()] = body.scrollTop;
+    clearTimeout(timer);
+    timer = setTimeout(_saveUiState, 300);
+  }, { passive: true });
+  // 캡처 단계 — '더 보기' 버튼이 자기 클릭 핸들러에서 사라져도 그 전에 기록된다
+  $list.addEventListener("click", e => {
+    const tap = e.target.closest?.("button, a, [role='button'], [tabindex]");
+    if (tap) _lastListTap = { el: tap, t: performance.now() };
+    const more = e.target.closest?.(".more-btn[data-more-key]");
+    if (!more) return;
+    const k = more.dataset.moreKey;
+    const opening = more.hasAttribute("aria-expanded") ? more.getAttribute("aria-expanded") !== "true" : true;
+    if (opening) _expanded.add(k); else _expanded.delete(k);
+    _expandedFor = _localIso(currentTargetDate);
+    _saveUiState();
+  }, true);
+  for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+    document.addEventListener(type, _cancelScrollRestore, { capture: true, passive: true });
+  }
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") _saveUiState(); });
+  window.addEventListener("pagehide", _saveUiState);
+  window.addEventListener("popstate", _onPopState);
 }
 
 function showDetail(poi) {
   const catDef = CATEGORIES[poi.category] || {};
   const isBlog = poi.category === "blog" || poi.category === "blog_post";
   const isFavorite = !!poi.is_favorite;
+  // history key·URL + popstate 로 돌아왔을 때 같은 객체로 다시 그리는 함수 (openDetail 이 push/replace 를 정한다)
+  const { key: detailKey, url: detailUrl } = _detailKeyFor(poi);
+  const detailOpts = { key: detailKey, url: detailUrl, reopen: () => showDetail(poi) };
 
   // 블로그는 별도 레이아웃 — 출처·날짜 + 발췌 + 원문 보기 중심으로 명확히
   if (isBlog) {
-    $list.innerHTML = _detailHeader() + renderBlogDetail(poi);
-    _bindDetailBack();
-    const sheet = document.getElementById("sheet");
-    if (sheet.classList.contains("sheet-peek")) sheet.classList.replace("sheet-peek", "sheet-half");
+    openDetail(_detailHeader() + renderBlogDetail(poi), detailOpts);
     return;
   }
 
   // 전시/공연 venue 그룹 — 그 venue 에서 현재 열리는 행사 목록으로 렌더
   if (poi.isVenueGroup) {
-    $list.innerHTML = _detailHeader() + renderVenueDetail(poi);
-    _bindDetailBack();
-    const sheet = document.getElementById("sheet");
-    if (sheet.classList.contains("sheet-peek")) sheet.classList.replace("sheet-peek", "sheet-half");
+    openDetail(_detailHeader() + renderVenueDetail(poi), detailOpts);
     markSelectedOnMap(poi.lat, poi.lon, poi.title);
     return;
   }
@@ -533,7 +903,7 @@ function showDetail(poi) {
     : `https://map.kakao.com/link/search/${encodeURIComponent(`${poi.gugun ? poi.gugun + " " : ""}${poi.title}`)}`;
   const mapLinkLabel = hasCoord ? "카카오맵 길찾기" : "카카오맵에서 찾기";
 
-  $list.innerHTML = _detailHeader() + `
+  openDetail(_detailHeader() + `
     <div class="card detail-card${isFavorite ? " favorite-detail" : ""}" data-cat="${escape(poi.category || "")}">
       ${favKicker}
       ${imageTag(poi.image)}
@@ -564,14 +934,7 @@ function showDetail(poi) {
         ${_bookingRequired(poi) && poi.url ? `<a class="btn btn--danger" href="${escape(poi.url)}" target="_blank" rel="noopener">${icon("ph-ticket")} 예매하기 →</a>` : ""}
       </div>
     </div>
-  `;
-  _bindDetailBack();
-
-  // 시트 half 로 올려서 상세 보이게 (클릭 피드백 강화)
-  const sheet = document.getElementById("sheet");
-  if (sheet.classList.contains("sheet-peek")) {
-    sheet.classList.replace("sheet-peek", "sheet-half");
-  }
+  `, detailOpts);   // 시트 peek → half 는 openDetail 이 올린다
 
   // Phase 2: 클릭 시 우리 지도에 선택 위치 핀 표시 + 시트 가림 방지 offset pan
   markSelectedOnMap(poi.lat, poi.lon, poi.title);
@@ -693,15 +1056,40 @@ function isBoilerplateVenue(v) {
 }
 
 // ───────── Phase 2: 카테고리 가시성 토글 (cluster + 개별 marker 동시 제어) ─────────
+// 켤 때는 마커를 클러스터러에 다시 맡긴다(clear → addMarkers) — 전엔 marker.setMap(map) 을 하나씩 불러
+// 클러스터를 건너뛴 핀이 수백 개 떴다(맛집 켜면 +561). 행사 3종은 지금 날짜 필터를 따른다.
+// 끌 때는 클러스터러를 비우고 개별 marker 도 명시적으로 내린다 — MarkerClusterer 가 minLevel 밖/직후에 놓치는 경우 즉시 숨김.
+// Showing hands the markers back to the clusterer (date-filtered for event categories) instead of
+// marker.setMap(map) one by one, which bypassed clustering. Hiding clears the clusterer and still hides each marker.
 function toggleCategoryVisibility(cat, visible) {
   const clusterer = clusterers[cat];
   if (clusterer) {
+    clusterer.clear();
     clusterer.setMap(visible ? map : null);
+    if (visible) clusterer.addMarkers(_markersToShow(cat));
   }
-  // 개별 marker 도 명시 제어 — MarkerClusterer 가 minLevel 밖/직후에 놓치는 경우 즉시 숨김
-  for (const { marker } of allMarkers[cat] || []) {
-    marker.setMap(visible ? map : null);
+  if (!visible) {
+    for (const { marker } of allMarkers[cat] || []) marker.setMap(null);
   }
+}
+// 카테고리 필터 칩이 켜져 있는가 (칩이 없는 카테고리는 켜진 것으로) / is the category's filter chip on?
+function _categoryOn(cat) {
+  const chip = document.querySelector(`.filter-chip[data-cat="${cat}"]`);
+  return !chip || (chip.getAttribute("aria-pressed") === "true" && !chip.disabled);
+}
+// 지도에 올릴 마커 — 행사 3종은 날짜 필터(지난 행사 제외, 예정·날짜 미상은 반투명), 나머지 카테고리는 전부.
+// Markers to put on the map: event categories follow the date filter (past dropped, upcoming/unknown dimmed).
+function _markersToShow(cat, target = currentTargetDate) {
+  const items = allMarkers[cat] || [];
+  if (!["festival", "exhibition", "performance"].includes(cat)) return items.map(m => m.marker);
+  const show = [];
+  for (const { marker, poi } of items) {
+    const kind = classifyPoi(poi, target);
+    if (kind === "active")        { show.push(marker); marker.setOpacity(1.0); }
+    else if (kind === "upcoming") { show.push(marker); marker.setOpacity(0.55); }
+    else if (kind === "unknown")  { show.push(marker); marker.setOpacity(0.55); }
+  }
+  return show;
 }
 
 // ───────── Phase 2: 클릭 피드백 펄스 ─────────
@@ -932,8 +1320,7 @@ async function init() {
   $status.textContent = `${totalPoi}개 POI · 날씨 격자 ${weatherShort.cells || 0}개`;
   renderFreshness(manifest);
 
-  // 초기: 오늘의 부산 하이라이트 (applyDateFilter 가 곧 다시 호출)
-  renderTodayHighlights(new Date());
+  // (첫 목록 렌더는 아래 "보던 상태 복원" 의 setViewMode 한 번뿐 — 기본값으로 먼저 그렸다 바꾸는 깜빡임 없음)
 
   // Phase E — 카테고리 필터 collapse 토글 (default 닫힘, 헤더 슬림화)
   const filterToggle = document.getElementById("filter-toggle");
@@ -966,28 +1353,24 @@ async function init() {
   lockEmptyFilters();
 
   // 날짜 칩 토글 (날짜 preset → 축제 필터 + 날씨 배지). 목록 줄 .chip 과 섞이지 않게 .date-chip 만 잡는다 (B8)
+  // 상세가 열려 있으면 먼저 닫고(push 한 상세면 history 로 되돌아간 뒤) 날짜를 바꾼다.
   document.querySelectorAll(".date-chip[data-preset]").forEach(btn => {
     btn.addEventListener("click", () => {
       if (btn.dataset.preset === "custom") {
         openCustomDatePicker(btn);
         return;
       }
-      setActiveDateChip(btn);
       const target = resolvePreset(btn.dataset.preset);
-      if (target) {
+      if (!target) return;
+      _runAfterDetailClosed(() => {
+        setActiveDateChip(btn);
         applyDateFilter(target);
         refreshWeatherBadges(target);
-      }
+      });
     });
   });
 
-  // Sheet 스냅
-  const sheet = document.getElementById("sheet");
-  document.querySelector(".sheet-handle").addEventListener("click", () => {
-    if (sheet.classList.contains("sheet-peek"))      sheet.classList.replace("sheet-peek", "sheet-half");
-    else if (sheet.classList.contains("sheet-half")) sheet.classList.replace("sheet-half", "sheet-full");
-    else                                              sheet.classList.replace("sheet-full", "sheet-peek");
-  });
+  // (시트 핸들 탭 = peek → half → full 순환은 enableSheetDrag 가 드래그와 함께 처리)
 
   // FAB
   document.getElementById("fab-locate").addEventListener("click", () => {
@@ -1006,23 +1389,32 @@ async function init() {
     zoomTimer = setTimeout(() => refreshWeatherBadges(currentTargetDate), 200);
   });
 
-  // 초기: 요일에 맞는 기본 preset(목~일 = 이번 주말) 기준 필터 + 배지
-  const initPreset = defaultPreset();
-  const initTarget = resolvePreset(initPreset) || new Date();
-  setActiveDateChip(document.querySelector(`.date-chip[data-preset="${initPreset}"]`));
-  applyDateFilter(initTarget);
+  // ── 보던 상태 복원 ① 날짜 — 저장된 preset(같은 날이면 직접 고른 날짜까지), 없으면 요일 기본값(목~일 = 이번 주말) ──
+  // Restore step 1 (date): saved preset/date, else the weekday default. Markers + badges only; the list renders once below.
+  const savedUi = _loadUiState();
+  const { preset: initPreset, target: initTarget } = _initialDate(savedUi);
+  const initChip = document.querySelector(`.date-chip[data-preset="${initPreset}"]`);
+  setActiveDateChip(initChip);
+  if (initPreset === "custom" && initChip) {
+    initChip.innerHTML = `${icon("ph-calendar-blank")} ${escape(_localIso(initTarget).slice(5))}`;
+  }
+  applyDateFilter(initTarget, { render: false });
   refreshWeatherBadges(initTarget);
 
-  // Bottom sheet 터치 드래그 (peek ↔ half ↔ full)
+  // Bottom sheet 드래그 (지도 탭·모바일: 손가락을 따라오고 속도·거리로 peek/half/full 스냅) + --sheet-visible
   enableSheetDrag();
+  observeSheetVisible();
 
   // 탭 전환 (오늘 ↔ 지도 ↔ 코스 ↔ 읽을거리) — 하단 탭바 .bottom-nav 의 .tab[data-view].
   // 활성 표시(.active · aria-selected · tabindex)는 setViewMode → syncTabs 가 맞춘다.
+  // 탭 전환은 replaceState(엔트리 안 늘림). 상세가 열려 있으면 먼저 닫는다(push 한 상세면 history 로 되돌아간 뒤).
   document.querySelectorAll(".tab[data-view]").forEach(btn => {
     btn.addEventListener("click", () => {
-      setViewMode(btn.dataset.view);
-      if (btn.dataset.view !== "map") history.replaceState(null, "", "#" + btn.dataset.view);
-      else history.replaceState(null, "", location.pathname + location.search);
+      const view = btn.dataset.view;
+      _runAfterDetailClosed(() => {
+        setViewMode(view);
+        history.replaceState({ bt: "list" }, "", _baseUrl(view));
+      });
     });
   });
   // 탭 키보드 이동 (WAI-ARIA tabs 패턴: ←/→/Home/End 로 옮기면서 바로 전환)
@@ -1045,10 +1437,23 @@ async function init() {
     });
   }
 
-  // 초기 뷰: URL 해시 우선, 없으면 'today' (default)
+  // ── 보던 상태 복원 ② 뷰(URL 해시 우선 → 저장된 뷰 → 'today') ③ 렌더 ④ 펼침 ⑤ 스크롤(rAF 2회) ⑥ 상세 ──
+  // Restore steps 2–6: view (hash wins) → render → expanded "more" → scroll (2× rAF) → detail.
   const hashView = (location.hash || "").replace("#", "");
-  const initView = (["today", "map", "course", "read"].includes(hashView)) ? hashView : "today";
-  setViewMode(initView);
+  const initView = _VIEWS.includes(hashView) ? hashView : _VIEWS.includes(savedUi?.view) ? savedUi.view : "today";
+  if (savedUi) {
+    for (const v of _VIEWS) {
+      const n = Number(savedUi.scroll?.[v]);
+      if (Number.isFinite(n) && n >= 0) _scrollByView[v] = n;
+    }
+    _expanded = new Set((Array.isArray(savedUi.expanded) ? savedUi.expanded : []).filter(k => /^[\w-]+$/.test(k)));
+    _expandedFor = typeof savedUi.date === "string" ? savedUi.date : null;
+  }
+  setViewMode(initView);              // 목록 렌더 + (같은 날짜면) 펼침 + 그 뷰의 스크롤
+  _restoreDetailAtInit(savedUi);      // 상세: 새로고침된 상세 엔트리 → 직접 링크 경로 → 저장된 key
+  _bindUiState();                     // 스크롤·펼침 기록, visibilitychange·pagehide 저장, popstate
+  _uiReady = true;
+  _saveUiState();
 }
 
 // 상단바 높이 · 지도 탭 peek 높이를 :root CSS 변수로 기록 (ResizeObserver 로 계속 갱신).
@@ -1100,6 +1505,13 @@ function setActiveDateChip(btn) {
 }
 
 function setViewMode(mode) {
+  if (!_VIEWS.includes(mode)) mode = "today";
+  // 떠나는 뷰의 스크롤 기억 (열린 상세는 먼저 닫는다 — 닫히며 목록 스크롤이 돌아온 뒤 읽는다)
+  // Remember the leaving view's scroll; an open detail closes first so the list scroll is what gets read.
+  const prevView = document.body.dataset.view;
+  _closeDetailForListRender();
+  const sheetBody = _sheetBody();
+  if (prevView && sheetBody && !_scrollLock) _scrollByView[prevView] = sheetBody.scrollTop;
   // body.dataset.view 가 "today/map/course/read" — CSS 가 #map hidden 등 자동 처리
   document.body.dataset.view = mode;
   syncTabs(mode);
@@ -1123,8 +1535,8 @@ function setViewMode(mode) {
     sheet.classList.add("sheet-full");
     renderCourseList();
   } else {
-    // map 뷰 — 마커 보기 위주, sheet 는 peek 으로
-    sheet.classList.remove("sheet-full");
+    // map 뷰 — 마커 보기 위주, sheet 는 peek 으로 (상태 클래스는 하나만)
+    ["sheet-full", "sheet-half"].forEach(c => sheet.classList.remove(c));
     sheet.classList.add("sheet-peek");
     // 마커 상호작용 위해 카드는 비워둠 (마커 클릭 시 detail 노출)
     $list.innerHTML = `<div class="map-hint card"><div class="card-meta">${icon("ph-cursor-click")} 지도 마커를 눌러 상세를 확인하세요.</div></div>`;
@@ -1132,6 +1544,10 @@ function setViewMode(mode) {
     // Kakao Map relayout — 숨겼다가 보이면 paint 갱신
     if (window.kakao?.maps?.Map && map) setTimeout(() => map.relayout(), 50);
   }
+  // 같은 날짜로 다시 그린 오늘 목록이면 펼쳤던 '더 보기' 복원, 그리고 이 뷰에서 보던 스크롤 위치로
+  if (mode === "today") _afterTodayListRender();
+  _restoreScroll(mode === "map" ? 0 : (_scrollByView[mode] || 0));
+  _saveUiState();
 }
 
 // ───────── Course 모드 ─────────
@@ -1188,6 +1604,7 @@ function _renderCourseFilter() {
 }
 
 function renderCourseList() {
+  _closeDetailForListRender();   // 목록을 새로 그리면 열린 상세는 닫는다
   const galmaetCourses = _galmaetCoursesGrouped();
   const walkingCourses = _walkingTourCourses();
   const vbCourses = (coursesData?.courses || []);
@@ -1403,6 +1820,7 @@ function _contentCard(c) {
 }
 
 function renderBlogFeed() {
+  _closeDetailForListRender();   // 목록을 새로 그리면 열린 상세는 닫는다
   const blogs = window.__blogPosts || [];
   const guides = window.__guides || [];
   const contentItems = window.__content || [];
@@ -2043,7 +2461,8 @@ function showSeasonalDetail(label, kind) {
     ? `<div class="card-meta season-match-head">${icon("ph-map-pin")} 부산에서 즐기기 · 관련 장소 ${matches.length}곳</div>
        <div class="popular-grid season-matches">${matches.map((p, i) => _popularItemHTML(p, i, "food")).join("")}</div>`
     : `<div class="card-excerpt">앱에 등록된 '${escape(key || cleanLabel)}' 관련 장소는 아직 없어요. 아래 검색에서 정보·후기를 확인하세요.</div>`;
-  $list.innerHTML = _detailHeader() + `
+  // 경로가 없는 상세 → 세션 메모리 키(obj:n). 뒤로가기로 돌아오면 reopen 으로 다시 그린다.
+  openDetail(_detailHeader() + `
     <div class="card detail-card season-detail">
       <div class="card-title">${icon(kindIcon)} ${escape(label)}</div>
       <div class="card-meta">${escape(kind)} · 부산 제철·계절</div>
@@ -2051,17 +2470,14 @@ function showSeasonalDetail(label, kind) {
       <div class="btn-row">
         <a class="btn btn--naver" href="${naverUrl}" target="_blank" rel="noopener">${icon("ph-magnifying-glass")} 네이버에서 '${escape(key || cleanLabel)}' 더 보기 →</a>
       </div>
-    </div>`;
-  _bindDetailBack();
-  // 관련 장소 카드 클릭 → 상세
-  $list.querySelectorAll(".season-matches .popular-card").forEach(btn => {
+    </div>`, { key: _memKey(`season|${kind}|${label}`), reopen: () => showSeasonalDetail(label, kind) });
+  // 관련 장소 카드 클릭 → 상세 (상세 컨테이너 기준으로 찾는다)
+  $detail.querySelectorAll(".season-matches .popular-card").forEach(btn => {
     btn.addEventListener("click", () => {
       const idx = Number(btn.dataset.idx);
       if (matches[idx]) showDetail(matches[idx]);
     });
   });
-  const sheet = document.getElementById("sheet");
-  if (sheet.classList.contains("sheet-peek")) sheet.classList.replace("sheet-peek", "sheet-half");
 }
 
 // ───────── Phase E 재배치: 한눈에 들어오는 "오늘/이번주말 뭐할지" ─────────
@@ -2204,6 +2620,7 @@ function mishikAllToggleInner(open, total) {
 }
 
 function renderTodayHighlights(target) {
+  _closeDetailForListRender();   // 목록을 새로 그리면 열린 상세는 닫는다 (상세가 없으면 아무것도 안 함)
   target = target || new Date();
   const month = String(target.getMonth() + 1).padStart(2, "0");
 
@@ -2726,47 +3143,172 @@ function openCustomDatePicker(chipBtn) {
     if (!input.value) return;
     const [y, m, d] = input.value.split("-").map(Number);
     const target = new Date(y, m - 1, d);
-    setActiveDateChip(chipBtn);
-    chipBtn.innerHTML = `${icon("ph-calendar-blank")} ${escape(input.value.slice(5))}`;
-    applyDateFilter(target);
-    refreshWeatherBadges(target);
+    const label = input.value.slice(5);
     input.remove();
+    _runAfterDetailClosed(() => {   // 상세가 열려 있으면 먼저 닫고 날짜를 바꾼다
+      setActiveDateChip(chipBtn);
+      chipBtn.innerHTML = `${icon("ph-calendar-blank")} ${escape(label)}`;
+      applyDateFilter(target);
+      refreshWeatherBadges(target);
+    });
   });
   input.addEventListener("blur", () => setTimeout(() => input.remove(), 200));
 }
 
+// ───────── 지도 탭 시트 — 손가락을 따라오는 드래그 + --sheet-visible (모바일 <900px) ─────────
+// 상태 클래스 sheet-full / sheet-half / sheet-peek 이 단일 진실원(다른 코드는 classList 로 바꾼다).
+// 드래그 중에만 인라인 transform, 놓으면 지우고 클래스만 바꾼다 → 이동 애니메이션은 CSS transition.
+// Map-tab sheet: finger-following drag; classes stay the source of truth, inline transform only while dragging.
+const _SHEET_STATES = ["sheet-full", "sheet-half", "sheet-peek"];   // 위 → 아래 (translateY 작은 순)
+let _desktopMql = null;
+let _svRaf = 0, _svUntil = 0;
+function _isDesktop() {
+  if (!_desktopMql && typeof window.matchMedia === "function") _desktopMql = window.matchMedia("(min-width: 900px)");
+  return !!_desktopMql?.matches;
+}
+function _setSheetState(sheet, cls) {
+  for (const c of _SHEET_STATES) if (c !== cls) sheet.classList.remove(c);
+  sheet.classList.add(cls);
+}
+
+// --sheet-visible = 화면 아래 끝 ~ 시트 윗변 거리(px) — CSS 가 FAB 를 그 위 12px 에 띄운다.
+// 지도 탭에서 그 값이 화면 55% 를 넘으면 body.sheet-tall (CSS 가 FAB 숨김). 데스크톱은 0px · sheet-tall 없음.
+// --sheet-visible: viewport bottom → sheet top (px). body.sheet-tall when > 55% on the map tab. Desktop: 0, never tall.
+function _writeSheetVisible() {
+  const sheet = document.getElementById("sheet");
+  if (!sheet) return;
+  const root = document.documentElement;
+  const b = document.body;
+  if (_isDesktop()) {
+    root.style.setProperty("--sheet-visible", "0px");
+    b.classList.remove("sheet-tall");
+    return;
+  }
+  const vh = window.innerHeight;
+  const vis = Math.max(0, Math.round(vh - sheet.getBoundingClientRect().top));
+  root.style.setProperty("--sheet-visible", `${vis}px`);
+  b.classList.toggle("sheet-tall", b.dataset.view === "map" && vis > vh * 0.55);
+}
+// ms 동안 매 프레임 갱신 (상태 클래스가 바뀐 뒤 CSS transition 이 도는 동안 FAB 가 따라오게)
+function _followSheetVisible(ms = 450) {
+  _svUntil = Math.max(_svUntil, performance.now() + ms);
+  if (_svRaf) return;
+  const tick = () => {
+    _svRaf = 0;
+    _writeSheetVisible();
+    if (performance.now() < _svUntil) _svRaf = requestAnimationFrame(tick);
+  };
+  _svRaf = requestAnimationFrame(tick);
+}
+function observeSheetVisible() {
+  const sheet = document.getElementById("sheet");
+  if (!sheet) return;
+  if (typeof MutationObserver === "function") {
+    new MutationObserver(() => _followSheetVisible()).observe(sheet, { attributes: true, attributeFilter: ["class"] });
+    new MutationObserver(() => _followSheetVisible()).observe(document.body, { attributes: true, attributeFilter: ["data-view"] });
+  }
+  sheet.addEventListener("transitionend", e => { if (e.target === sheet) _writeSheetVisible(); });
+  window.addEventListener("resize", () => _followSheetVisible(150));
+  // 시트 높이 자체가 바뀌는 경우(상단바 높이 --topbar-h 변화 등)
+  if (typeof ResizeObserver === "function") new ResizeObserver(() => _writeSheetVisible()).observe(sheet);
+  _isDesktop();
+  _desktopMql?.addEventListener?.("change", _writeSheetVisible);
+  _writeSheetVisible();
+}
+
+// 핸들·머리글 빈 곳에서 끌기(버튼·링크·입력·필터 칩 위는 무시). 6px 넘게 움직여야 드래그 시작.
+// 놓을 때 최근 ~80ms 속도가 0.5px/ms 넘으면 그 방향 다음 단계, 아니면 가장 가까운 단계(full 0 · half 50% · peek 높이−--sheet-peek-h).
+// 핸들을 톡 누르면 peek → half → full → peek. pointercancel·lostpointercapture(손가락이 화면 밖) 도 놓은 것으로 처리.
 function enableSheetDrag() {
   const sheet = document.getElementById("sheet");
-  const handle = document.querySelector(".sheet-handle");
-  let startY = 0, startClass = "";
-  const snaps = ["sheet-peek", "sheet-half", "sheet-full"];
+  const handle = sheet?.querySelector(".sheet-handle");
+  const header = sheet?.querySelector(".sheet-header");
+  if (!sheet || !handle) return;
+  // 세로 제스처를 브라우저 스크롤·당겨서 새로고침이 가져가지 않게 (머리글의 가로 칩 스크롤은 유지)
+  handle.style.touchAction = "none";
+  if (header) header.style.touchAction = "pan-x";
+  const SKIP = "button, a, input, select, textarea, label, summary, [role='button'], .filter-row";
+  let drag = null;
 
-  function onStart(e) {
-    startY = (e.touches?.[0]?.clientY ?? e.clientY);
-    startClass = snaps.find(c => sheet.classList.contains(c)) || "sheet-peek";
-    document.addEventListener("pointermove", onMove, { passive: false });
-    document.addEventListener("pointerup", onEnd, { once: true });
-    e.preventDefault();
+  const canDrag = () => !_isDesktop() && document.body.dataset.view === "map";
+  const snapOffsets = () => {
+    const h = sheet.offsetHeight;
+    let peekH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--sheet-peek-h")) || 0;
+    if (!peekH && header) peekH = header.getBoundingClientRect().bottom - sheet.getBoundingClientRect().top;
+    const peek = Math.max(0, Math.round(h - peekH));
+    return { "sheet-full": 0, "sheet-half": Math.min(peek, Math.round(h * 0.5)), "sheet-peek": peek };
+  };
+  const currentOffset = () => {
+    const t = getComputedStyle(sheet).transform;
+    if (!t || t === "none") return 0;
+    try { return new DOMMatrixReadOnly(t).m42; } catch { return 0; }
+  };
+
+  function onDown(e) {
+    if (drag || !canDrag()) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (e.target.closest?.(SKIP)) return;
+    drag = { id: e.pointerId, el: e.currentTarget, y0: e.clientY, base: 0, y: 0, offs: null, moved: false,
+             samples: [{ t: e.timeStamp, y: e.clientY }] };
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* 캡처 불가 — 이동은 그대로 처리 */ }
+    if (e.pointerType === "mouse") e.preventDefault();   // 마우스로 끌 때 글자 선택 방지
   }
   function onMove(e) {
-    const y = (e.touches?.[0]?.clientY ?? e.clientY);
-    const dy = y - startY;
-    const currentIdx = snaps.indexOf(startClass);
-    let targetIdx = currentIdx;
-    if (dy < -40) targetIdx = Math.min(snaps.length - 1, currentIdx + 1);
-    else if (dy > 40) targetIdx = Math.max(0, currentIdx - 1);
-    const nextClass = snaps[targetIdx];
-    if (!sheet.classList.contains(nextClass)) {
-      snaps.forEach(c => sheet.classList.remove(c));
-      sheet.classList.add(nextClass);
+    if (!drag || e.pointerId !== drag.id) return;
+    const dy = e.clientY - drag.y0;
+    if (!drag.moved) {
+      if (Math.abs(dy) < 6) return;
+      drag.moved = true;
+      drag.offs = snapOffsets();
+      drag.base = currentOffset();   // transition 도중이면 그 위치에서 잡는다
+      sheet.style.transition = "none";
     }
+    drag.y = Math.min(drag.offs["sheet-peek"], Math.max(0, drag.base + dy));
+    sheet.style.transform = `translate3d(0, ${drag.y}px, 0)`;
+    drag.samples.push({ t: e.timeStamp, y: e.clientY });
+    while (drag.samples.length > 2 && e.timeStamp - drag.samples[0].t > 120) drag.samples.shift();
+    _followSheetVisible(0);
   }
-  function onEnd() {
-    document.removeEventListener("pointermove", onMove);
+  function onEnd(e, cancelled) {
+    if (!drag || e.pointerId !== drag.id) return;
+    const d = drag;
+    drag = null;
+    try { if (d.el.hasPointerCapture?.(d.id)) d.el.releasePointerCapture(d.id); } catch { /* 이미 풀림 */ }
+    if (!d.moved) {
+      if (!cancelled && d.el === handle && canDrag()) {
+        const cur = _SHEET_STATES.find(c => sheet.classList.contains(c)) || "sheet-peek";
+        _setSheetState(sheet, cur === "sheet-peek" ? "sheet-half" : cur === "sheet-half" ? "sheet-full" : "sheet-peek");
+      }
+      return;
+    }
+    if (!cancelled) d.samples.push({ t: e.timeStamp, y: e.clientY });
+    // 최근 ~80ms 속도 (px/ms, + = 아래로)
+    const last = d.samples[d.samples.length - 1];
+    const first = d.samples.find(s => last.t - s.t <= 80) || last;
+    const dt = last.t - first.t;
+    const v = !cancelled && dt > 0 ? (last.y - first.y) / dt : 0;
+    const offs = d.offs;
+    let target;
+    if (Math.abs(v) > 0.5) {
+      target = v > 0
+        ? (_SHEET_STATES.find(c => offs[c] > d.y + 1) || "sheet-peek")
+        : ([..._SHEET_STATES].reverse().find(c => offs[c] < d.y - 1) || "sheet-full");
+    } else {
+      target = _SHEET_STATES.reduce((a, c) => (Math.abs(offs[c] - d.y) < Math.abs(offs[a] - d.y) ? c : a), "sheet-full");
+    }
+    // 인라인 스타일을 지우고 클래스만 → CSS transition 이 지금 위치에서 목표 단계로 이어 준다
+    sheet.style.transform = "";
+    sheet.style.transition = "";
+    _setSheetState(sheet, target);
+    _followSheetVisible();
   }
-
-  handle.addEventListener("pointerdown", onStart);
-  handle.style.cursor = "grab";
+  for (const el of [handle, header].filter(Boolean)) {
+    el.addEventListener("pointerdown", onDown);
+    el.addEventListener("pointermove", onMove);
+    el.addEventListener("pointerup", e => onEnd(e, false));
+    el.addEventListener("pointercancel", e => onEnd(e, true));
+    el.addEventListener("lostpointercapture", e => onEnd(e, true));
+  }
 }
 
 function resolvePreset(preset) {
@@ -2939,40 +3481,41 @@ setupInstallButton();
 async function showContentDetail(slugOrContent) {
   const slug = typeof slugOrContent === "string" ? slugOrContent : slugOrContent?.slug;
   if (!slug) return;
+  // 출처(push/pop/route)는 await 전에 잡아 둔다. 기다리는 사이 다른 상세가 열리거나 닫히면 이 결과는 버린다.
+  // Capture the open context before awaiting; drop the result if another detail opened/closed meanwhile.
+  const opts = { ..._detailCtx, key: `content:${slug}`, url: `/content/${slug}`, reopen: () => showContentDetail(slug) };
+  const token = ++_detail.seq;
   let detail;
   try {
     detail = await fetchJson(`./data/content/${slug}.json`);
   } catch {
-    $list.innerHTML = _detailHeader() + `<div class="card"><div class="card-meta">콘텐츠를 찾을 수 없습니다 — '${slug}'</div></div>`;
-    _bindDetailBack();
+    if (token !== _detail.seq) return;
+    openDetail(_detailHeader() + `<div class="card"><div class="card-meta">콘텐츠를 찾을 수 없습니다 — '${escape(slug)}'</div></div>`, opts);
     return;
   }
+  if (token !== _detail.seq) return;
   const aiPanel = detail.ai_assisted
     ? `<div class="ai-disclosure-panel" role="note">${icon("ph-robot")} <strong>AI 보조 작성</strong> — ${escape(detail.ai_disclosure || "AI 가 다중 출처를 합성해 작성")}. <a href="/ai-disclosure">정책</a></div>`
     : "";
   const tagsHTML = (detail.tags || []).map(t => `<span class="content-tag">${escape(t)}</span>`).join(" ");
   const date = (detail.published_at || "").slice(0, 10);
-  $list.innerHTML = _detailHeader() + `
+  openDetail(_detailHeader() + `
     <article class="content-detail">
       ${aiPanel}
       <h1 class="content-title">${escape(detail.title)}</h1>
       <div class="content-meta">${icon("ph-calendar-blank")} ${escape(date)}${tagsHTML ? " · " + tagsHTML : ""}</div>
       <div class="content-body">${detail.html || ""}</div>
-    </article>`;
-  _bindDetailBack();
-  const sheet = document.getElementById("sheet");
-  if (sheet?.classList.contains("sheet-peek")) sheet.classList.replace("sheet-peek", "sheet-half");
+    </article>`, opts);
 }
 
-// content card 클릭 → SPA navigation (default page reload 차단)
+// content card 클릭 → SPA navigation (default page reload 차단). history 기록은 openDetail 이
+// 공통 형식 {bt:"detail", key:"content:<slug>"} 로 남긴다. 새 탭으로 열기(⌘/Ctrl·가운데 버튼)는 막지 않는다.
 document.addEventListener("click", e => {
-  const a = e.target.closest("a[data-content-slug]");
-  if (!a) return;
+  const a = e.target.closest?.("a[data-content-slug]");
+  if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
   e.preventDefault();
   const slug = a.dataset.contentSlug;
-  if (location.pathname !== `/content/${slug}`) {
-    history.pushState({ content: slug }, "", `/content/${slug}`);
-  }
+  if (_detail.open && _detail.key === `content:${slug}`) return;
   showContentDetail(slug);
 });
 
@@ -2986,50 +3529,53 @@ const _AREA_TO_CENTER = {
   geumjeong: [35.243, 129.092], saha: [35.105, 128.974], buk: [35.197, 129.012], seo: [35.097, 129.024],
 };
 
-function routeFromPath() {
-  if (!window.__data) return;
+// ctx.origin: "route"(직접 링크·새로고침 — 엔트리를 늘리지 않고 replace) · "pop"(뒤로/앞으로 — history 그대로).
+// 상세를 열었으면 true. 상세 경로가 아니면(목록 "/" 등) 열린 상세를 닫는다 — /content/x 에서 뒤로가면 글이 닫힌다.
+// Returns true when a detail was opened; any non-detail path closes an open detail.
+function routeFromPath(ctx = { origin: "route" }) {
+  if (!window.__data) return false;
   const p = location.pathname;
 
   let m = p.match(/^\/poi\/(\d+)$/);
   if (m) {
-    const id = parseInt(m[1], 10);
-    const poi = (window.__data.places?.places || []).find(x => x.id === id);
-    if (poi && typeof showDetail === "function") showDetail(poi);
-    return;
+    if (_reopenDetail(`poi:${parseInt(m[1], 10)}`, ctx)) return true;
+    closeDetail();
+    return false;
   }
 
   m = p.match(/^\/festival\/(\d+)$/);
   if (m) {
-    const id = parseInt(m[1], 10);
-    const ev = (window.__data.allEventPoi || []).find(x => x.id === id);
-    if (ev && typeof showDetail === "function") showDetail(ev);
-    return;
+    if (_reopenDetail(`festival:${parseInt(m[1], 10)}`, ctx)) return true;
+    closeDetail();
+    return false;
   }
 
   m = p.match(/^\/area\/([a-z]+)$/);
   if (m) {
+    closeDetail();
     const center = _AREA_TO_CENTER[m[1]];
     if (center && window.__map && window.kakao?.maps) {
       window.__map.setCenter(new kakao.maps.LatLng(center[0], center[1]));
       window.__map.setLevel(5);
     }
-    return;
+    return false;
   }
 
   m = p.match(/^\/content\/([a-z0-9_-]+)$/);
-  if (m) {
-    showContentDetail(m[1]);
-    return;
-  }
+  if (m) return _reopenDetail(`content:${m[1]}`, ctx);
+
+  // 그 밖의 경로(목록) — 열린 상세 닫기
+  closeDetail();
+  return false;
 }
 
 setupInstallButton();
 
+// 스크롤 위치는 앱이 직접 기억·복원한다 (브라우저 자동 복원과 다투지 않게)
+if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+
+// init 안에서 날짜 → 뷰 → 렌더 → 펼침 → 스크롤 → 상세(URL 경로 포함) 순으로 복원하고 popstate 를 건다.
 init()
-  .then(() => {
-    routeFromPath();
-    window.addEventListener("popstate", routeFromPath);
-  })
   .catch(err => {
     console.error("[busan-travel] init failed:", err);
     const msg = err?.message || err?.toString() || "알 수 없는 에러 (DevTools Console 확인)";
