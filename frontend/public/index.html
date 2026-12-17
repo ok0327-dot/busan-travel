@@ -4,9 +4,11 @@
   <meta charset="UTF-8" />
   <base href="/" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
-  <meta name="theme-color" content="#0b1220" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#17191E" media="(prefers-color-scheme: dark)" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="주말부산" />
   <title>주말부산 — 부산 관광 큐레이션 (660+ POI · 지도 · 축제 · 매거진)</title>
   <meta name="description" content="부산 거주·정기 방문자의 주말·가족 활동 의사결정 도구. 660+ POI(맛집·카페·관광지) + 축제·공연·전시 + 공식 블로그 매거진 + 단기 예보를 Kakao Maps 위에 한 눈에. 매일 06:23 KST 자동 갱신." />
@@ -67,14 +69,14 @@
   <!-- Map container (full viewport) -->
   <div id="map" aria-label="부산 지도"></div>
 
-  <!-- Top chip bar (date presets) -->
+  <!-- Top bar: date presets (.date-chip, 하나만 aria-pressed=true) + 날짜 요약 -->
   <header id="topbar">
-    <div class="chip-row" role="tablist" aria-label="날짜 선택">
-      <button class="chip active" data-preset="today">오늘</button>
-      <button class="chip" data-preset="tomorrow">내일</button>
-      <button class="chip" data-preset="weekend">이번 주말</button>
-      <button class="chip" data-preset="next-weekend">다음 주말</button>
-      <button class="chip" data-preset="custom">날짜 선택</button>
+    <div class="chip-row" role="group" aria-label="날짜 선택">
+      <button type="button" class="date-chip active" data-preset="today" aria-pressed="true">오늘</button>
+      <button type="button" class="date-chip" data-preset="tomorrow" aria-pressed="false">내일</button>
+      <button type="button" class="date-chip" data-preset="weekend" aria-pressed="false">이번 주말</button>
+      <button type="button" class="date-chip" data-preset="next-weekend" aria-pressed="false">다음 주말</button>
+      <button type="button" class="date-chip" data-preset="custom" aria-pressed="false">날짜 선택</button>
     </div>
     <!-- 선택 날짜 한눈에: 날씨 + 행사 수 + 제철 종 (applyDateFilter 가 렌더) -->
     <div id="date-badge" class="date-badge" role="status" aria-live="polite" hidden></div>
@@ -84,24 +86,18 @@
   <aside id="sheet" class="sheet-peek" aria-label="카테고리 및 상세">
     <div class="sheet-handle" aria-hidden="true"></div>
     <div class="sheet-header">
-      <div class="tab-row" role="tablist">
-        <button class="tab active" data-view="today"><i class="ph-bold ph-star"></i> 오늘</button>
-        <button class="tab" data-view="map"><i class="ph-bold ph-map-trifold"></i> 지도</button>
-        <button class="tab" data-view="course"><i class="ph-bold ph-path"></i> 코스</button>
-        <button class="tab" data-view="read"><i class="ph-bold ph-book-open-text"></i> 읽을거리</button>
-      </div>
       <button id="filter-toggle" class="filter-toggle" type="button" aria-expanded="false" aria-controls="filter-row">
-        <i class="ph-bold ph-funnel"></i> 카테고리 필터 <span class="ft-caret" aria-hidden="true">⏷</span>
+        <i class="ph ph-funnel" aria-hidden="true"></i> 카테고리 필터 <i class="ph ph-caret-down ft-caret" aria-hidden="true"></i>
       </button>
       <div id="filter-row" class="filter-row" role="group" aria-label="카테고리 필터" hidden>
-        <!-- 별표는 각 카테고리 내 ★ 배지로 표시. 기본 on: 축제·블로그. 명소/맛집/카페 는 사용자가 필요 시 on -->
-        <label class="filter"><input type="checkbox" data-cat="festival" checked> <i class="ph-bold ph-confetti"></i> 축제</label>
-        <label class="filter"><input type="checkbox" data-cat="exhibition" checked> <i class="ph-bold ph-palette"></i> 전시</label>
-        <label class="filter"><input type="checkbox" data-cat="performance" checked> <i class="ph-bold ph-music-notes"></i> 공연</label>
-        <label class="filter"><input type="checkbox" data-cat="blog" checked> <i class="ph-bold ph-notebook"></i> 블로그</label>
-        <label class="filter"><input type="checkbox" data-cat="attraction"> <i class="ph-bold ph-buildings"></i> 명소</label>
-        <label class="filter"><input type="checkbox" data-cat="food"> <i class="ph-bold ph-bowl-food"></i> 맛집</label>
-        <label class="filter"><input type="checkbox" data-cat="cafe"> <i class="ph-bold ph-coffee"></i> 카페</label>
+        <!-- 별표는 각 카테고리 내 ★ 배지로 표시. 기본 on: 축제·전시·공연·블로그. 명소/맛집/카페 는 사용자가 필요 시 on -->
+        <button type="button" class="filter-chip" data-cat="festival" aria-pressed="true"><i class="ph ph-confetti" aria-hidden="true"></i>축제</button>
+        <button type="button" class="filter-chip" data-cat="exhibition" aria-pressed="true"><i class="ph ph-palette" aria-hidden="true"></i>전시</button>
+        <button type="button" class="filter-chip" data-cat="performance" aria-pressed="true"><i class="ph ph-music-notes" aria-hidden="true"></i>공연</button>
+        <button type="button" class="filter-chip" data-cat="blog" aria-pressed="true"><i class="ph ph-notebook" aria-hidden="true"></i>블로그</button>
+        <button type="button" class="filter-chip" data-cat="attraction" aria-pressed="false"><i class="ph ph-buildings" aria-hidden="true"></i>명소</button>
+        <button type="button" class="filter-chip" data-cat="food" aria-pressed="false"><i class="ph ph-bowl-food" aria-hidden="true"></i>맛집</button>
+        <button type="button" class="filter-chip" data-cat="cafe" aria-pressed="false"><i class="ph ph-coffee" aria-hidden="true"></i>카페</button>
       </div>
       <div class="status-row">
         <span id="status">로딩 중…</span>
@@ -109,19 +105,21 @@
     </div>
     <div class="sheet-body">
       <div id="card-list" class="card-list" aria-live="polite"></div>
+      <!-- 상세 보기 컨테이너 (목록 DOM 은 그대로 두고 이쪽에 상세를 그린다) -->
+      <div id="detail-view" class="detail-view" hidden></div>
       <div class="sheet-footer">
         <button id="install-app" class="install-btn" type="button" hidden>
-          <i class="ph-bold ph-download-simple" aria-hidden="true"></i>
+          <i class="ph ph-download-simple" aria-hidden="true"></i>
           <span class="install-label">앱으로 설치</span>
           <span class="install-sub">홈 화면에서 빠르게 열기</span>
         </button>
         <p id="install-hint" class="install-hint" hidden>
-          📱 <strong>Chrome / Safari</strong> 에서 열면 앱처럼 설치 가능해요
+          <i class="ph ph-device-mobile" aria-hidden="true"></i> <strong>Chrome / Safari</strong> 에서 열면 앱처럼 설치 가능해요
         </p>
         <button id="freshness-toggle" class="freshness" type="button" aria-expanded="false" aria-controls="freshness-detail">
-          <span class="freshness-dot"></span>
+          <span class="freshness-dot" aria-hidden="true"></span>
           <span class="freshness-text">로딩 중…</span>
-          <span class="freshness-caret">⏷</span>
+          <i class="ph ph-caret-down freshness-caret" aria-hidden="true"></i>
         </button>
         <div id="freshness-detail" class="freshness-detail" hidden></div>
         <div class="sheet-credit">built by minuk kang</div>
@@ -129,8 +127,16 @@
     </div>
   </aside>
 
+  <!-- 하단 탭바 (모바일 화면 아래 고정 / 데스크톱은 패널 맨 위 세그먼트 탭). 버튼은 .tab[data-view] -->
+  <nav class="bottom-nav" role="tablist" aria-label="화면 전환">
+    <button type="button" class="tab active" role="tab" data-view="today" aria-selected="true" aria-controls="sheet"><i class="ph ph-sun-horizon" aria-hidden="true"></i><span class="tab-label">오늘</span></button>
+    <button type="button" class="tab" role="tab" data-view="map" aria-selected="false" aria-controls="sheet" tabindex="-1"><i class="ph ph-map-trifold" aria-hidden="true"></i><span class="tab-label">지도</span></button>
+    <button type="button" class="tab" role="tab" data-view="course" aria-selected="false" aria-controls="sheet" tabindex="-1"><i class="ph ph-path" aria-hidden="true"></i><span class="tab-label">코스</span></button>
+    <button type="button" class="tab" role="tab" data-view="read" aria-selected="false" aria-controls="sheet" tabindex="-1"><i class="ph ph-book-open-text" aria-hidden="true"></i><span class="tab-label">읽을거리</span></button>
+  </nav>
+
   <!-- Floating action button: 내 위치 -->
-  <button id="fab-locate" class="fab" aria-label="내 위치로 이동"><i class="ph-bold ph-navigation-arrow"></i></button>
+  <button id="fab-locate" class="fab" type="button" aria-label="내 위치로 이동"><i class="ph ph-navigation-arrow" aria-hidden="true"></i></button>
 
   <!-- Config + main -->
   <script src="./config.js"></script>

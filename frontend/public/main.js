@@ -31,13 +31,28 @@ const PHOSPHOR_MARKER_PATHS = {
   blog:        'M108,108a12,12,0,0,1,12-12h56a12,12,0,0,1,0,24H120A12,12,0,0,1,108,108Zm68,28H120a12,12,0,0,0,0,24h56a12,12,0,0,0,0-24Zm52-88V208a20,20,0,0,1-20,20H48a20,20,0,0,1-20-20V48A20,20,0,0,1,48,28H208A20,20,0,0,1,228,48ZM52,204H68V52H52ZM204,52H92V204H204Z',
 };
 
-// Phosphor 아이콘 HTML helper — 카드/상세 렌더에서 이모지 대신 사용
+// Phosphor Regular 아이콘 HTML helper — 장식 아이콘(옆에 글자가 있음)은 화면낭독기에서 숨긴다
+// Decorative icon (text sits next to it) → aria-hidden.
 function icon(name) {
-  return `<i class="ph-bold ${name}" aria-hidden="true"></i>`;
+  return `<i class="ph ${name}" aria-hidden="true"></i>`;
+}
+// 글자 없이 아이콘만 뜻을 전할 때(날씨·카테고리 표시) — 화면낭독기가 label 을 읽는다
+// Meaningful icon with no adjacent text → role="img" + aria-label.
+function iconLabeled(name, label) {
+  return `<i class="ph ${name}" role="img" aria-label="${escape(label)}"></i>`;
 }
 
-const SKY_TXT = { 1: "☀️ 맑음", 3: "⛅ 구름많음", 4: "☁️ 흐림" };
-const PTY_TXT = { 0: "", 1: "🌧 비", 2: "🌨 비/눈", 3: "❄️ 눈", 4: "🌦 소나기" };
+// 기상청 단기예보 코드 → [Phosphor 아이콘, 글자]. SKY: 1 맑음·2 구름조금·3 구름많음·4 흐림 / PTY: 1 비·2 비/눈·3 눈·4 소나기
+// KMA short-range codes → [icon, label].
+const SKY_WX = { 1: ["ph-sun", "맑음"], 2: ["ph-cloud-sun", "구름조금"], 3: ["ph-cloud", "구름많음"], 4: ["ph-cloud", "흐림"] };
+const PTY_WX = { 1: ["ph-cloud-rain", "비"], 2: ["ph-cloud-snow", "비/눈"], 3: ["ph-cloud-snow", "눈"], 4: ["ph-cloud-rain", "소나기"] };
+// 강수(PTY)가 있으면 그것, 없으면 하늘 상태(SKY). 둘 다 없으면 null.
+// Precipitation wins over sky state; null when neither is known.
+function weatherIcon(f) {
+  if (!f) return null;
+  const hit = PTY_WX[f.pty] || SKY_WX[f.sky];
+  return hit ? { icon: hit[0], label: hit[1] } : null;
+}
 
 const $status = document.getElementById("status");
 const $list = document.getElementById("card-list");
@@ -146,11 +161,10 @@ function nearestForecast(nx, ny, targetDate) {
   return best;
 }
 
+// 아이콘 + 글자 HTML ("☁ 흐림" 꼴). 날씨를 모르면 "".
 function weatherBadge(f) {
-  if (!f) return "";
-  const pty = PTY_TXT[f.pty] || "";
-  const sky = SKY_TXT[f.sky] || "";
-  return pty || sky;
+  const w = weatherIcon(f);
+  return w ? `${icon(w.icon)} ${w.label}` : "";
 }
 
 // ───────── 마커 렌더링 ─────────
@@ -172,22 +186,33 @@ function buildMarkerSet(items, cat) {
   const clusterer = new kakao.maps.MarkerClusterer({
     map,
     averageCenter: true,
-    // Phase 2: 7→6 (더 빨리 개별 마커 표출) + 80→60 (겹친 마커 분리 쉬움)
+    // Phase 2: 7→6 (더 빨리 개별 마커 표출). 2026-12 UI 리프레시: gridSize 80, 묶음 수 10·30 기준 3단 크기
     minLevel: 6,
-    gridSize: 60,
-    styles: [{
-      width: "40px", height: "40px",
-      background: catDef.color,
-      borderRadius: "20px",
-      color: "white",
-      textAlign: "center",
-      lineHeight: "40px",
-      fontWeight: "bold",
-      fontSize: "13px",
-      opacity: "0.85",
-    }],
+    gridSize: 80,
+    calculator: [10, 30],
+    styles: [clusterStyle(34, catDef.color), clusterStyle(42, catDef.color), clusterStyle(50, catDef.color)],
   });
   return { markers, clusterer };
+}
+
+// 클러스터 원 — 흰 바탕 + 2px 카테고리색 테두리 + 진한 숫자 (Kakao 가 이 객체를 원 요소의 CSS 로 넣는다)
+// Cluster bubble: white fill, 2px category-colour ring, dark tabular number. Kakao applies this object as CSS.
+function clusterStyle(size, color) {
+  return {
+    width: `${size}px`, height: `${size}px`,
+    lineHeight: `${size - 4}px`,   // border-box 안쪽 높이(테두리 2px × 2 제외)에 맞춰 숫자 세로 가운데
+    boxSizing: "border-box",
+    background: "#FFFFFF",
+    border: `2px solid ${color}`,
+    borderRadius: "50%",
+    color: "#191F28",
+    textAlign: "center",
+    fontFamily: '"Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, system-ui, sans-serif',
+    fontSize: "13px",
+    fontWeight: "700",
+    fontVariantNumeric: "tabular-nums",
+    boxShadow: "0 2px 6px rgba(16, 24, 40, 0.18)",
+  };
 }
 
 function renderMarkers(places, beaches, festivalEvents, blogMarkers = [], favorites = []) {
@@ -266,23 +291,19 @@ function classifyPoi(poi, target) {
   return classifyFestival(poi, target);
 }
 
-function applyDateFilter(target) {
+// render=false 면 마커·배지만 갱신하고 목록은 그리지 않는다 (init 이 setViewMode 로 한 번만 그리도록).
+function applyDateFilter(target, { render = true } = {}) {
+  const prevIso = currentTargetDate ? _localIso(currentTargetDate) : null;
   currentTargetDate = target;
 
-  // 지도 마커 — festival/exhibition/performance 세 카테고리 모두 날짜 필터 적용
-  // exhibition/performance 는 venue 그룹이므로 classifyPoi 가 그룹 내 집계
+  // 지도 마커 — festival/exhibition/performance 세 카테고리 모두 날짜 필터 적용 (_markersToShow)
+  // exhibition/performance 는 venue 그룹이므로 classifyPoi 가 그룹 내 집계. 필터 칩이 꺼진 카테고리는 올리지 않는다.
   for (const cat of ["festival", "exhibition", "performance"]) {
     const clusterer = clusterers[cat];
     if (!clusterer) continue;
-    const showMarkers = [];
-    for (const { marker, poi } of allMarkers[cat] || []) {
-      const kind = classifyPoi(poi, target);
-      if (kind === "active")        { showMarkers.push(marker); marker.setOpacity(1.0); }
-      else if (kind === "upcoming") { showMarkers.push(marker); marker.setOpacity(0.55); }
-      else if (kind === "unknown")  { showMarkers.push(marker); marker.setOpacity(0.55); }
-    }
+    const showMarkers = _markersToShow(cat, target);
     clusterer.clear();
-    clusterer.addMarkers(showMarkers);
+    if (_categoryOn(cat)) clusterer.addMarkers(showMarkers);
   }
 
   // Phase 3: 시트·배지 카운트는 좌표 無 이벤트 포함 전체 기준
@@ -294,12 +315,21 @@ function applyDateFilter(target) {
     else if (kind === "upcoming") upcoming++;
   }
 
-  const ymd = `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, "0")}-${String(target.getDate()).padStart(2, "0")}`;
-  $status.textContent = `📅 ${ymd} · 진행 ${active} · 2개월내 ${upcoming}`;
+  // 지도 탭 시트 머리글 한 줄 — 날짜는 상단바에 이미 있으므로 빼고 행사 수만(좁은 폰에서도 말줄임 없이). 낱말은 날짜 요약과 같게.
+  // Map-tab header line: the date is already in the top bar → counts only, worded like the date badge.
+  $status.innerHTML = `${icon("ph-confetti")} 진행중 ${active} · 임박 ${upcoming}`;
 
   renderDateBadge(target, active, upcoming);
   const isMapView = !document.body.classList.contains("view-read") && !document.body.classList.contains("view-course");
-  if (isMapView) renderTodayHighlights(target);
+  if (render && isMapView) {
+    renderTodayHighlights(target);
+    _afterTodayListRender();   // 같은 날짜면 펼침 복원, 다른 날짜면 펼침 기억을 비움
+    // 다른 날짜면 새 목록이니 맨 위부터, 같은 날짜면 보던 위치 그대로
+    const view = _currentView();
+    if (_localIso(target) !== prevIso) _scrollByView[view] = 0;
+    _restoreScroll(_scrollByView[view] || 0);
+  }
+  _saveUiState();
 }
 
 // ───────── 날씨 배지 (지도 level <= 5 에서 festival/beach 에만) ─────────
@@ -319,7 +349,7 @@ function refreshWeatherBadges(targetDate) {
       if (!badge) continue;
       const overlay = new kakao.maps.CustomOverlay({
         position: marker.getPosition(),
-        content: `<div style="background:#0b1220cc;color:#fff;padding:2px 6px;border-radius:10px;font-size:11px;border:1px solid #ffffff30;transform:translate(20px,-40px);white-space:nowrap">${badge}${f.pop ? " " + f.pop + "%" : ""}</div>`,
+        content: `<div class="wx-badge">${badge}${f.pop ? " " + f.pop + "%" : ""}</div>`,
         yAnchor: 1,
         clickable: false,
       });
@@ -346,14 +376,14 @@ function renderFreshness(manifest) {
   const ymd = kst.toISOString().slice(0, 10);
   const hm = kst.toISOString().slice(11, 16);
 
-  let level, label;
-  if (ageH >= 48) { level = "stale-error"; label = `🚨 ${Math.floor(ageH)}시간 전 — 점검 필요`; }
-  else if (ageH >= 24) { level = "stale-warn"; label = `⚠ ${Math.floor(ageH)}시간 전 갱신`; }
-  else if (ageMin < 60) { level = "fresh"; label = `🔄 ${Math.max(1, Math.floor(ageMin))}분 전 갱신`; }
-  else { level = "fresh"; label = `🔄 ${ymd} ${hm} KST`; }
+  let level, label, labelIcon;
+  if (ageH >= 48) { level = "stale-error"; labelIcon = "ph-siren"; label = `${Math.floor(ageH)}시간 전 — 점검 필요`; }
+  else if (ageH >= 24) { level = "stale-warn"; labelIcon = "ph-warning"; label = `${Math.floor(ageH)}시간 전 갱신`; }
+  else if (ageMin < 60) { level = "fresh"; labelIcon = "ph-arrows-clockwise"; label = `${Math.max(1, Math.floor(ageMin))}분 전 갱신`; }
+  else { level = "fresh"; labelIcon = "ph-arrows-clockwise"; label = `${ymd} ${hm} KST`; }
   dot.classList.remove("is-fresh", "is-stale-warn", "is-stale-error");
   dot.classList.add(`is-${level}`);
-  text.textContent = label;
+  text.innerHTML = `${icon(labelIcon)} ${escape(label)}`;
 
   // 어댑터별 detail 테이블
   const adapters = manifest.adapters || {};
@@ -380,10 +410,16 @@ function renderFreshness(manifest) {
       const open = detail?.hidden;
       if (detail) detail.hidden = !open;
       btn.setAttribute("aria-expanded", String(open));
-      const caret = btn.querySelector(".freshness-caret");
-      if (caret) caret.textContent = open ? "⏶" : "⏷";
+      setCaret(btn.querySelector(".freshness-caret"), open);
     };
   }
+}
+
+// 펼침 표시 캐럿 아이콘 위/아래 전환 (<i class="ph ph-caret-down …">) / flip a caret icon
+function setCaret(el, open) {
+  if (!el) return;
+  el.classList.toggle("ph-caret-up", !!open);
+  el.classList.toggle("ph-caret-down", !open);
 }
 
 function renderStars(rating) {
@@ -424,54 +460,420 @@ function imageTag(url, cls = "card-image") {
   return `<img class="${cls}" src="${escape(src)}" loading="lazy" decoding="async" onerror="this.style.display='none'" alt="">`;
 }
 
-// 마커 클릭 → detail → "← 목록으로" 버튼으로 카드 리스트 즉시 복귀
+// 마커 클릭 → detail → 머리의 "목록" 버튼으로 카드 리스트 즉시 복귀
 function _detailHeader() {
-  return `<button class="detail-back" type="button" aria-label="목록으로 돌아가기">← 목록으로</button>`;
+  return `<div class="detail-header"><button class="detail-back" type="button" aria-label="목록으로 돌아가기">${icon("ph-caret-left")}<span>목록</span></button></div>`;
 }
-function _bindDetailBack() {
-  const btn = $list.querySelector(".detail-back");
-  if (btn) btn.addEventListener("click", () => {
-    clearSelectedOnMap();   // 목록으로 돌아가면 선택 위치 핀 제거
-    const view = document.body.dataset.view || "map";
-    if (view === "course") renderCourseList();
-    else if (view === "read") renderBlogFeed();
-    else renderTodayHighlights(currentTargetDate);
-    // sheet peek 복귀
-    const sheet = document.getElementById("sheet");
-    if (sheet?.classList.contains("sheet-full")) sheet.classList.replace("sheet-full", "sheet-half");
-  });
+
+// ───────── 상세 보기 · 방문 기록(history) · 보던 위치 기억 (2026-12 UI 리프레시 ②) ─────────
+// 상세는 #detail-view 에 그리고 목록(#card-list = $list)은 hidden 으로 숨기기만 한다 → 닫으면 펼친 '더 보기'·스크롤이 그대로.
+// 사용자가 연 상세는 history.pushState 로 엔트리를 남긴다 → 폰 뒤로가기 = 목록으로 (사이트를 떠나지 않음).
+// 보던 탭·날짜·스크롤·펼침·상세는 sessionStorage(+ 30분짜리 localStorage) "bt:ui:v1" 에 저장해 새로고침·앱 재시작 후 복원.
+// Details render into #detail-view while $list is only hidden; user-opened details push a history entry;
+// view/date/scroll/expanded/detail persist in "bt:ui:v1" (sessionStorage, plus a 30-min localStorage copy).
+const $detail = document.getElementById("detail-view");
+const UI_STATE_KEY = "bt:ui:v1";
+const UI_STATE_TTL_MS = 30 * 60 * 1000;   // localStorage 값은 30분 이내만 (홈 화면 앱이 다시 시작된 경우)
+const _VIEWS = ["today", "map", "course", "read"];
+// 열린 상세: key(history·복원용 식별자) · url · 연 뷰 · 닫을 때 포커스를 돌려줄 목록 요소 · seq(늦게 끝난 비동기 열기 무시)
+const _detail = { open: false, key: null, url: null, view: null, opener: null, seq: 0 };
+const _scrollByView = { today: 0, map: 0, course: 0, read: 0 };   // 뷰별 .sheet-body scrollTop
+const _detailOpeners = new Map();      // key → 같은 상세를 다시 그리는 함수 (popstate 로 되돌아올 때)
+const _detailObjKeys = new WeakMap();  // 경로가 없는 원본 객체 → "obj:n"
+const _detailStrKeys = new Map();      // 경로가 없는 문자열 식별자(제철 항목) → "obj:n"
+let _detailObjSeq = 0;
+let _detailCtx = { origin: "user", keepScroll: false };  // 다음 상세 열기의 출처 — _withDetailCtx 로만 바꾼다
+let _expanded = new Set();     // 오늘 목록에서 펼친 '더 보기' 버튼의 data-more-key
+let _expandedFor = null;       // _expanded 가 속한 날짜 (YYYY-MM-DD) — 날짜가 바뀌면 비운다
+let _uiReady = false;          // init 복원이 끝나기 전에는 저장하지 않는다 (복원 전 값으로 덮어쓰기 방지)
+let _pendingAfterBack = null;  // push 한 상세를 history 로 닫은 뒤(popstate) 실행할 동작 — 탭 전환·날짜 변경
+let _pendingTimer = 0;
+let _backInFlight = false;     // 뒤로 버튼 연타로 history.back() 이 두 번 나가 사이트를 떠나는 것 방지
+let _scrollGen = 0;            // 스크롤 복원 세대 — 늦게 도착한 rAF 가 더 새 복원을 덮지 않게
+let _scrollLock = false;       // 복원 중에는 scroll 이벤트가 저장값을 덮지 않게
+let _lastListTap = null;       // 목록에서 마지막으로 누른 요소 {el, t} (Safari 는 버튼 클릭에 포커스를 주지 않는다)
+
+function _sheetBody() { return document.querySelector("#sheet .sheet-body"); }
+function _currentView() { return document.body.dataset.view || "today"; }
+// 목록 기본 URL — "/" + 뷰 해시 (지도 뷰는 해시 없음, 탭 핸들러와 같은 규칙) / list URL for a view
+function _baseUrl(view = _currentView()) {
+  return "/" + location.search + (view !== "map" ? "#" + view : "");
+}
+function _isDetailPath(p) {
+  return /^\/(poi|festival)\/\d+$/.test(p) || /^\/content\/[a-z0-9_-]+$/.test(p);
+}
+// fn 안에서 열리는 상세의 출처를 정한다 — "user"(push) · "pop"(history 그대로) · "route"(직접 링크: replace).
+// keepScroll=true 면 열 때 목록 스크롤 저장값을 덮지 않는다 (init 복원 — 저장된 값이 이미 들어 있음).
+function _withDetailCtx(ctx, fn) {
+  const prev = _detailCtx;
+  _detailCtx = { origin: "user", keepScroll: false, ...ctx };
+  try { return fn(); } finally { _detailCtx = prev; }
+}
+
+// .sheet-body 를 top 으로 — 바로 한 번, rAF 두 번 뒤 다시. top>0 이면 1.5초 동안 매 프레임 붙잡아 둔다:
+// 새로고침 직후엔 이미지가 늦게 뜨거나 실패해(onerror 로 숨김) 위쪽 높이가 바뀌고, 브라우저 스크롤 앵커링이 위치를 옮긴다.
+// 픽셀 값을 붙잡아 두면 레이아웃이 자리 잡았을 때 새로고침 전과 같은 화면이 된다. 사용자가 손대면(_cancelScrollRestore) 바로 놓는다.
+// Set the scroller now and after two frames; for top>0 keep re-applying for 1.5s (late/failed images + scroll anchoring
+// shift it), released immediately on any user input.
+function _restoreScroll(top) {
+  const body = _sheetBody();
+  if (!body) return;
+  const gen = ++_scrollGen;
+  _scrollLock = true;
+  body.scrollTop = top;
+  const holdUntil = performance.now() + (top > 0 ? 1500 : 0);
+  let frames = 0;
+  const step = () => {
+    if (gen !== _scrollGen) return;
+    if (Math.abs(body.scrollTop - top) > 1) body.scrollTop = top;
+    frames++;
+    if (frames < 2 || performance.now() < holdUntil) requestAnimationFrame(step);
+    else _scrollLock = false;
+  };
+  requestAnimationFrame(step);
+}
+// 사용자 입력(휠·터치·포인터·키) → 진행 중인 스크롤 복원을 놓는다 / user input releases a pending restore
+function _cancelScrollRestore() {
+  if (!_scrollLock) return;
+  _scrollGen++;
+  _scrollLock = false;
+  const body = _sheetBody();
+  if (body && !_detail.open) _scrollByView[_currentView()] = body.scrollTop;
+}
+
+// 상세의 history key·URL. 데이터에서 id 로 다시 찾을 수 있는 장소·행사만 /poi · /festival 경로(routeFromPath 가 처리),
+// 그 밖(블로그·venue 묶음·미식·별표·해변 등)은 이 세션 메모리 레지스트리 키 obj:n + 현재 URL.
+// History key/URL: routable places/events get /poi · /festival; everything else an in-memory obj:n key.
+function _detailKeyFor(poi) {
+  const id = poi?.id;
+  if (Number.isInteger(id) && !poi.isVenueGroup && poi.category !== "blog" && poi.category !== "blog_post") {
+    if (["festival", "exhibition", "performance"].includes(poi.category)) {
+      if ((window.__data?.allEventPoi || []).some(x => x.id === id)) return { key: `festival:${id}`, url: `/festival/${id}` };
+    } else if ((window.__data?.places?.places || []).some(x => x.id === id)) {
+      return { key: `poi:${id}`, url: `/poi/${id}` };
+    }
+  }
+  return { key: _memKey(poi), url: null };
+}
+function _memKey(ref) {
+  const store = ref && typeof ref === "object" ? _detailObjKeys : _detailStrKeys;
+  let key = store.get(ref);
+  if (!key) { key = `obj:${++_detailObjSeq}`; store.set(ref, key); }
+  return key;
+}
+
+// 상세 열기 — 모든 상세 렌더러(showDetail 의 모든 분기 · showSeasonalDetail · showContentDetail)가 거친다.
+// opts: key · url(없으면 현재 URL 유지) · reopen(popstate 로 돌아올 때 다시 그리는 함수) · origin · keepScroll (생략 시 _detailCtx)
+// Open a detail: hide the list (not re-rendered), show #detail-view at scrollTop 0, record history, focus the back button.
+function openDetail(html, { key = null, url = null, reopen = null, origin, keepScroll } = {}) {
+  if (!$detail) return;
+  origin = origin || _detailCtx.origin;
+  keepScroll = keepScroll ?? _detailCtx.keepScroll;
+  const body = _sheetBody();
+  const view = _currentView();
+  const wasOpen = _detail.open;
+  const prevKey = _detail.key;
+  if (!wasOpen) {
+    if (!keepScroll && body && !_scrollLock) _scrollByView[view] = body.scrollTop;
+    const active = document.activeElement;
+    const tap = _lastListTap && performance.now() - _lastListTap.t < 1500 ? _lastListTap.el : null;
+    _detail.opener = active && active !== $list && $list.contains(active) ? active
+      : tap && $list.contains(tap) ? tap : null;
+    _detail.view = view;
+  }
+  _lastListTap = null;
+  if (key && reopen) _detailOpeners.set(key, reopen);
+  _detail.seq++;   // 진행 중이던 다른 비동기 열기(콘텐츠 fetch)는 무효
+  _detail.open = true;
+  _detail.key = key;
+  _detail.url = url;
+  $list.hidden = true;
+  $detail.innerHTML = html;
+  $detail.hidden = false;
+  document.body.classList.add("detail-open");
+  _restoreScroll(0);   // 상세는 맨 위부터 (진행 중이던 목록 스크롤 복원도 취소)
+  $detail.querySelector(".detail-back")?.addEventListener("click", _onDetailBack);
+  // 지도 탭 peek 이면 half 로 올려 상세가 보이게
+  const sheet = document.getElementById("sheet");
+  if (sheet?.classList.contains("sheet-peek")) sheet.classList.replace("sheet-peek", "sheet-half");
+
+  if (key) {
+    const st = history.state;
+    if (origin === "user") {
+      if (!(wasOpen && prevKey === key)) {   // 같은 상세를 다시 누른 경우엔 엔트리를 늘리지 않는다
+        const depth = st?.bt === "detail" && st.pushed ? (st.depth || 1) + 1 : 1;
+        history.pushState({ bt: "detail", key, pushed: true, depth }, "", url || location.href);
+      }
+    } else if (origin === "route") {
+      // 직접 링크(/poi/123 등)로 들어옴 — 엔트리를 늘리지 않는다. 이미 push 된 엔트리 위였다면 그 표시는 유지.
+      const keep = st?.bt === "detail" && st.pushed;
+      history.replaceState({ bt: "detail", key, pushed: !!keep, depth: keep ? st.depth || 1 : 0 }, "", url || location.href);
+    }
+    // "pop": 이미 그 history 엔트리 위에 있다 — 건드리지 않는다
+  }
+  $detail.querySelector(".detail-back")?.focus({ preventScroll: true });
+  _saveUiState();
+}
+
+// 상세 닫기 — 목록은 다시 그리지 않고 보이기만 한다(펼침 유지). 스크롤은 열기 전 값으로, 포커스는 연 카드로.
+// Close the detail: unhide the untouched list, restore its scroll (now + after rAF), clear the map pin, refocus the opener.
+function closeDetail({ restoreFocus = true } = {}) {
+  if (!_detail.open || !$detail) return false;
+  _detail.seq++;
+  _detail.open = false;
+  _detail.key = null;
+  _detail.url = null;
+  $detail.hidden = true;
+  $detail.innerHTML = "";
+  $list.hidden = false;
+  document.body.classList.remove("detail-open");
+  clearSelectedOnMap();   // 목록으로 돌아가면 선택 위치 핀 제거
+  const sheet = document.getElementById("sheet");
+  if (_currentView() === "map" && sheet?.classList.contains("sheet-full")) sheet.classList.replace("sheet-full", "sheet-half");
+  _restoreScroll(_scrollByView[_currentView()] || 0);
+  const opener = _detail.opener;
+  _detail.opener = null;
+  if (restoreFocus && opener?.isConnected && !$list.hidden) {
+    try { opener.focus({ preventScroll: true }); } catch { /* 포커스 불가 요소 */ }
+  }
+  _saveUiState();
+  return true;
+}
+
+// 목록을 새로 그리기 직전 — 열린 상세를 닫는다. push 된 상세 엔트리 위였다면 주소도 목록으로.
+// Called before any list render (today/read/course/map hint): an open detail closes first.
+function _closeDetailForListRender() {
+  if (!_detail.open) return;
+  closeDetail({ restoreFocus: false });
+  if (history.state?.bt === "detail") history.replaceState({ bt: "list" }, "", _baseUrl());
+}
+
+// 상세 머리의 "목록" 버튼 — 우리가 push 한 엔트리면 history.back()(폰 뒤로가기와 같은 길),
+// 직접 링크로 들어온 상세면 닫고 주소를 목록으로 바꾼다.
+function _onDetailBack() {
+  const st = history.state;
+  if (st?.bt === "detail" && st.pushed) {
+    if (_backInFlight) return;
+    _backInFlight = true;
+    setTimeout(() => { _backInFlight = false; }, 1000);
+    history.back();
+    return;
+  }
+  closeDetail();
+  history.replaceState({ bt: "list" }, "", _baseUrl());
+}
+
+// 탭 전환·날짜 변경 같은 동작 전에 상세를 닫는다. push 한 상세면 history 로 그만큼 되돌아간 뒤(popstate) 실행 →
+// 죽은 '뒤로' 엔트리를 남기지 않는다. / Run fn after the open detail is closed; pushed details are unwound via history.
+function _runAfterDetailClosed(fn) {
+  const st = history.state;
+  if (_detail.open && st?.bt === "detail" && st.pushed) {
+    const first = !_pendingAfterBack;
+    _pendingAfterBack = fn;   // 연타면 마지막 동작만
+    if (first) {
+      clearTimeout(_pendingTimer);
+      _pendingTimer = setTimeout(_flushPendingAfterBack, 700);   // popstate 가 오지 않으면(드묾) 그냥 진행
+      history.go(-(st.depth || 1));
+    }
+    return;
+  }
+  if (_detail.open) {
+    closeDetail({ restoreFocus: false });
+    if (history.state?.bt === "detail") history.replaceState({ bt: "list" }, "", _baseUrl());
+  }
+  fn();
+}
+function _flushPendingAfterBack() {
+  clearTimeout(_pendingTimer);
+  const fn = _pendingAfterBack;
+  _pendingAfterBack = null;
+  if (!fn) return;
+  if (_detail.open) closeDetail({ restoreFocus: false });
+  // 아직 상세 엔트리 위라면(타이머로 진행했거나 depth 가 어긋남) 주소를 목록으로
+  if (history.state?.bt === "detail") history.replaceState({ bt: "list" }, "", _baseUrl());
+  fn();
+}
+
+// key 로 상세를 다시 연다 (이 세션 레지스트리 → 없으면 데이터에서 id 로). 못 열면 false.
+// Reopen a detail by key: session registry first, then poi:/festival:/content: lookups.
+function _reopenDetail(key, ctx) {
+  if (!key) return false;
+  const fn = _detailOpeners.get(key);
+  if (fn) { _withDetailCtx(ctx, fn); return true; }
+  let m = /^poi:(\d+)$/.exec(key);
+  if (m) {
+    const poi = (window.__data?.places?.places || []).find(x => x.id === Number(m[1]));
+    if (!poi) return false;
+    _withDetailCtx(ctx, () => showDetail(poi));
+    return true;
+  }
+  m = /^festival:(\d+)$/.exec(key);
+  if (m) {
+    const ev = (window.__data?.allEventPoi || []).find(x => x.id === Number(m[1]));
+    if (!ev) return false;
+    _withDetailCtx(ctx, () => showDetail(ev));
+    return true;
+  }
+  m = /^content:([a-z0-9_-]+)$/.exec(key);
+  if (m) {
+    _withDetailCtx(ctx, () => showContentDetail(m[1]));
+    return true;
+  }
+  return false;
+}
+
+// 뒤로/앞으로 — state 가 상세면 key 로 다시 열고(push 없이), 아니면 경로대로(routeFromPath: 상세 경로면 열고 그 밖은 닫기).
+function _onPopState(e) {
+  _backInFlight = false;
+  if (_pendingAfterBack) { _flushPendingAfterBack(); return; }
+  const st = e.state;
+  if (st?.bt === "detail") {
+    if (_reopenDetail(st.key, { origin: "pop" })) return;
+    if (routeFromPath({ origin: "pop" })) return;
+    closeDetail();   // 다시 열 수 없는 엔트리(새로고침으로 메모리 레지스트리가 비었음) → 목록으로
+    history.replaceState({ bt: "list" }, "", _baseUrl());
+    return;
+  }
+  routeFromPath({ origin: "pop" });
+  const hashView = (location.hash || "").slice(1);
+  if (_VIEWS.includes(hashView) && hashView !== _currentView()) setViewMode(hashView);
+}
+
+// 오늘 목록을 그린 직후 — 같은 날짜로 다시 그린 것이면 펼쳤던 '더 보기'를 다시 펼친다(버튼 프로그램 클릭), 날짜가 바뀌었으면 비운다.
+// After a today-list render: re-expand remembered "show more" sections for the same date, else forget them.
+function _afterTodayListRender() {
+  const iso = _localIso(currentTargetDate);
+  if (_expandedFor !== iso) {
+    _expanded = new Set();
+    _expandedFor = iso;
+    return;
+  }
+  for (const k of [..._expanded]) {
+    const btn = $list.querySelector(`.more-btn[data-more-key="${k}"]`);
+    if (btn && btn.getAttribute("aria-expanded") !== "true") btn.click();
+  }
+}
+
+// 지금 화면 상태를 sessionStorage 와 localStorage 에 같은 값으로 저장.
+// 스크롤 값은 여기서 읽지 않는다 — 렌더 도중(새 목록, 아직 복원 전)에 불리면 0 으로 덮기 때문.
+// _scrollByView 는 scroll 리스너·setViewMode·openDetail 이 그때그때 채운다.
+function _saveUiState() {
+  if (!_uiReady) return;
+  const view = _currentView();
+  const iso = currentTargetDate ? _localIso(currentTargetDate) : null;
+  const state = {
+    v: 1, t: Date.now(), view,
+    preset: document.querySelector(".date-chip.active[data-preset]")?.dataset.preset || null,
+    date: iso,
+    scroll: { ..._scrollByView },
+    detail: _detail.open && _detail.key ? { key: _detail.key, url: _detail.url } : null,
+    expanded: _expandedFor === iso ? [..._expanded] : [],
+  };
+  const json = JSON.stringify(state);
+  try { sessionStorage.setItem(UI_STATE_KEY, json); } catch { /* 저장 불가(사파리 개인정보 보호 등) */ }
+  try { localStorage.setItem(UI_STATE_KEY, json); } catch { /* 저장 불가 */ }
+}
+// 복원할 상태 — sessionStorage 우선, 없으면 30분 이내의 localStorage. 형식이 다르면 null.
+function _loadUiState() {
+  const parse = (s) => {
+    try { const o = JSON.parse(s); return o && o.v === 1 && typeof o === "object" ? o : null; } catch { return null; }
+  };
+  let st = null;
+  try { st = parse(sessionStorage.getItem(UI_STATE_KEY)); } catch { /* 접근 불가 */ }
+  if (!st) {
+    let ls = null;
+    try { ls = parse(localStorage.getItem(UI_STATE_KEY)); } catch { /* 접근 불가 */ }
+    if (ls && Date.now() - (Number(ls.t) || 0) < UI_STATE_TTL_MS) st = ls;
+  }
+  return st;
+}
+// 첫 화면 날짜 — 저장된 preset 이 있으면 그것. 직접 고른 날짜는 같은 날 저장분이고 지나지 않았을 때만,
+// 다른 날로 넘어갔으면 날짜는 버리고 preset 만 (직접 선택이면 기본 preset).
+function _initialDate(saved) {
+  const today = _localIso(new Date());
+  const sameDay = !!saved?.t && _localIso(new Date(saved.t)) === today;
+  const p = saved?.preset;
+  if (p === "custom" && sameDay && /^\d{4}-\d{2}-\d{2}$/.test(saved.date || "") && saved.date >= today) {
+    return { preset: "custom", target: parseDate(saved.date) };
+  }
+  if (p && p !== "custom" && resolvePreset(p)) return { preset: p, target: resolvePreset(p) };
+  const d = defaultPreset();
+  return { preset: d, target: resolvePreset(d) || new Date() };
+}
+// init 마지막 — 상세 복원: ① 새로고침된 상세 엔트리(history.state) ② 직접 링크 경로 ③ 저장된 poi:/festival:/content: key.
+// 다시 열 수 없는 상세 엔트리면 주소를 목록으로 바꾼다.
+function _restoreDetailAtInit(saved) {
+  const st = history.state;
+  let opened = false;
+  if (st?.bt === "detail") opened = _reopenDetail(st.key, { origin: "pop", keepScroll: true });
+  if (!opened) opened = routeFromPath({ origin: "route", keepScroll: true });   // /area 는 지도만 옮기고 false
+  const savedKey = saved?.detail?.key || "";
+  if (!opened && st?.bt !== "detail" && !_isDetailPath(location.pathname) && /^(poi|festival|content):/.test(savedKey)) {
+    // 목록 엔트리 위에 push → 뒤로가기 = 목록 (앱을 닫지 않음)
+    history.replaceState({ bt: "list" }, "", location.href);
+    opened = _reopenDetail(savedKey, { origin: "user", keepScroll: true });
+  }
+  if (opened) return;
+  if (st?.bt === "detail" || _isDetailPath(location.pathname)) history.replaceState({ bt: "list" }, "", _baseUrl());
+  else if (st?.bt !== "list") history.replaceState({ bt: "list" }, "", location.href);
+}
+// 스크롤·펼침·상세를 기억하는 리스너들 (init 에서 한 번). unload/beforeunload 는 쓰지 않는다(bfcache).
+function _bindUiState() {
+  const body = _sheetBody();
+  let timer = 0;
+  body?.addEventListener("scroll", () => {
+    if (_scrollLock) return;
+    if (!_detail.open) _scrollByView[_currentView()] = body.scrollTop;
+    clearTimeout(timer);
+    timer = setTimeout(_saveUiState, 300);
+  }, { passive: true });
+  // 캡처 단계 — '더 보기' 버튼이 자기 클릭 핸들러에서 사라져도 그 전에 기록된다
+  $list.addEventListener("click", e => {
+    const tap = e.target.closest?.("button, a, [role='button'], [tabindex]");
+    if (tap) _lastListTap = { el: tap, t: performance.now() };
+    const more = e.target.closest?.(".more-btn[data-more-key]");
+    if (!more) return;
+    const k = more.dataset.moreKey;
+    const opening = more.hasAttribute("aria-expanded") ? more.getAttribute("aria-expanded") !== "true" : true;
+    if (opening) _expanded.add(k); else _expanded.delete(k);
+    _expandedFor = _localIso(currentTargetDate);
+    _saveUiState();
+  }, true);
+  for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+    document.addEventListener(type, _cancelScrollRestore, { capture: true, passive: true });
+  }
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") _saveUiState(); });
+  window.addEventListener("pagehide", _saveUiState);
+  window.addEventListener("popstate", _onPopState);
 }
 
 function showDetail(poi) {
   const catDef = CATEGORIES[poi.category] || {};
   const isBlog = poi.category === "blog" || poi.category === "blog_post";
   const isFavorite = !!poi.is_favorite;
+  // history key·URL + popstate 로 돌아왔을 때 같은 객체로 다시 그리는 함수 (openDetail 이 push/replace 를 정한다)
+  const { key: detailKey, url: detailUrl } = _detailKeyFor(poi);
+  const detailOpts = { key: detailKey, url: detailUrl, reopen: () => showDetail(poi) };
 
   // 블로그는 별도 레이아웃 — 출처·날짜 + 발췌 + 원문 보기 중심으로 명확히
   if (isBlog) {
-    $list.innerHTML = _detailHeader() + renderBlogDetail(poi);
-    _bindDetailBack();
-    const sheet = document.getElementById("sheet");
-    if (sheet.classList.contains("sheet-peek")) sheet.classList.replace("sheet-peek", "sheet-half");
+    openDetail(_detailHeader() + renderBlogDetail(poi), detailOpts);
     return;
   }
 
   // 전시/공연 venue 그룹 — 그 venue 에서 현재 열리는 행사 목록으로 렌더
   if (poi.isVenueGroup) {
-    $list.innerHTML = _detailHeader() + renderVenueDetail(poi);
-    _bindDetailBack();
-    const sheet = document.getElementById("sheet");
-    if (sheet.classList.contains("sheet-peek")) sheet.classList.replace("sheet-peek", "sheet-half");
+    openDetail(_detailHeader() + renderVenueDetail(poi), detailOpts);
     markSelectedOnMap(poi.lat, poi.lon, poi.title);
     return;
   }
 
   // 별표는 카테고리 색 유지하면서 골드 kicker 로 "내가 별표한 곳" 표시
   const favKicker = isFavorite
-    ? `<div class="favorite-kicker">${icon("ph-star-fill")} 내가 별표한 곳${poi.subtype && poi.subtype !== "tentative_date" ? " · " + escape(poi.subtype) : ""}</div>`
+    ? `<div class="favorite-kicker">${icon("ph-star")} 내가 별표한 곳${poi.subtype && poi.subtype !== "tentative_date" ? " · " + escape(poi.subtype) : ""}</div>`
     : "";
   const favNote = isFavorite && poi.note
-    ? `<div class="favorite-note">💬 ${escape(poi.note)}</div>`
+    ? `<div class="favorite-note">${icon("ph-chat-circle-text")} ${escape(poi.note)}</div>`
     : "";
 
   const now = new Date();
@@ -481,7 +883,7 @@ function showDetail(poi) {
     : "";
   const _tentative = poi.subtype === "tentative_date";
   const _tentBadge = _tentative
-    ? ` <span style="background:#fde68a;color:#92400e;padding:1px 6px;border-radius:8px;font-size:11px;font-weight:600">예정·잠정</span>`
+    ? ` <span class="badge badge--warning">예정·잠정</span>`
     : "";
   const dateLine = poi.start
     ? `<div class="card-meta">${icon("ph-calendar-blank")} ${_tentative ? poi.start.slice(0, 7) + " 중 (추정)" : poi.start + (poi.end && poi.end !== poi.start ? " ~ " + poi.end : "")}${_tentBadge}</div>`
@@ -490,7 +892,7 @@ function showDetail(poi) {
     ? `<div class="card-meta">${icon("ph-waves")} ${escape(poi.latest_water.comment)}</div>`
     : "";
   const ratingLine = poi.rating
-    ? `<div class="card-meta" style="margin-top:4px">${renderStars(poi.rating)}${poi.views ? ` · 조회 ${poi.views.toLocaleString()}` : ""}${poi.reviews ? ` · 리뷰 ${poi.reviews}` : ""}</div>`
+    ? `<div class="card-meta rating-line">${renderStars(poi.rating)}${poi.views ? ` · 조회 ${poi.views.toLocaleString()}` : ""}${poi.reviews ? ` · 리뷰 ${poi.reviews}` : ""}</div>`
     : "";
   const externalRatingLine = renderExternalRatings(poi);
   const excerpt = poi.excerpt || poi.description;
@@ -502,11 +904,11 @@ function showDetail(poi) {
     : `https://map.kakao.com/link/search/${encodeURIComponent(`${poi.gugun ? poi.gugun + " " : ""}${poi.title}`)}`;
   const mapLinkLabel = hasCoord ? "카카오맵 길찾기" : "카카오맵에서 찾기";
 
-  $list.innerHTML = _detailHeader() + `
-    <div class="card${isFavorite ? " favorite-detail" : ""}" style="border-left:3px solid ${catDef.color || "#888"}">
+  openDetail(_detailHeader() + `
+    <div class="card detail-card${isFavorite ? " favorite-detail" : ""}" data-cat="${escape(poi.category || "")}">
       ${favKicker}
       ${imageTag(poi.image)}
-      <div class="card-title">${catDef.icon ? icon(catDef.icon) : (catDef.emoji || "")} ${escape(poi.title)}</div>
+      <div class="card-title">${icon(catDef.icon || "ph-map-pin")} ${escape(poi.title)}</div>
       ${favNote}
       <div class="card-meta">${catDef.label || poi.category}${poi.subtype && poi.subtype !== "tentative_date" ? " · " + escape(poi.subtype) : ""}${poi.address ? " · " + escape(poi.address) : ""}</div>
       ${ratingLine}
@@ -516,8 +918,8 @@ function showDetail(poi) {
       ${beachLine}
       ${poi.menu ? `<div class="card-meta foody-menu">${icon("ph-bowl-food")} 대표메뉴 · ${escape(poi.menu)}</div>` : ""}
       ${poi.gugun && !poi.address?.includes(poi.gugun) ? `<div class="card-meta">${icon("ph-map-pin")} ${escape(poi.gugun)}</div>` : ""}
-      ${poi.galmaet_course ? `<div class="card-meta galmaet-badge">🥾 갈맷길 ${poi.galmaet_course}코스${poi.galmaet_gugan ? ` ${poi.galmaet_gugan}구간` : ""} stop</div>` : ""}
-      ${(() => { const fs = _foodieStoryFor(poi); return fs ? `<div class="card-meta foodie-story-link"><a href="${escape(fs.story_url || fs.url || '#')}" target="_blank" rel="noopener">🥘 향토음식 유래: <strong>${escape(fs.title.replace(/\([^)]*\)/g, '').trim())}</strong> 보기 →</a></div>` : ""; })()}
+      ${poi.galmaet_course ? `<div class="card-meta galmaet-badge">${icon("ph-person-simple-hike")} 갈맷길 ${poi.galmaet_course}코스${poi.galmaet_gugan ? ` ${poi.galmaet_gugan}구간` : ""} stop</div>` : ""}
+      ${(() => { const fs = _foodieStoryFor(poi); return fs ? `<div class="card-meta foodie-story-link"><a href="${escape(fs.story_url || fs.url || '#')}" target="_blank" rel="noopener">${icon("ph-cooking-pot")} 향토음식 유래: <strong>${escape(fs.title.replace(/\([^)]*\)/g, '').trim())}</strong> 보기 →</a></div>` : ""; })()}
       ${excerpt ? `<div class="card-excerpt">${escape(excerpt.slice(0, 280))}</div>` : ""}
       ${renderTags(poi.tags)}
       ${infoRow(icon("ph-clock") + " 영업", poi.hours)}
@@ -526,21 +928,14 @@ function showDetail(poi) {
       ${infoRow(icon("ph-bus") + " 교통", poi.transport)}
       ${infoRow(icon("ph-lightbulb") + " 팁", poi.tip)}
       ${infoRow(icon("ph-phone") + " 전화", poi.phone)}
-      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
-        <a href="${mapLink}" target="_blank" style="padding:6px 10px;background:#fee500;color:#000;border-radius:6px;text-decoration:none;font-size:12px">${icon("ph-map-pin")} ${mapLinkLabel}</a>
-        ${poi.story_url ? `<a href="${escape(poi.story_url)}" target="_blank" style="padding:6px 10px;background:#0ea5e9;color:#fff;border-radius:6px;text-decoration:none;font-size:12px">${icon("ph-book-open")} 비짓부산</a>` : ""}
-        ${poi.url && poi.url !== poi.story_url ? `<a href="${escape(poi.url)}" target="_blank" style="padding:6px 10px;background:#374151;color:#fff;border-radius:6px;text-decoration:none;font-size:12px">${icon("ph-globe")} 홈페이지</a>` : ""}
-        ${_bookingRequired(poi) && poi.url ? `<a href="${escape(poi.url)}" target="_blank" style="padding:6px 10px;background:#dc2626;color:#fff;border-radius:6px;text-decoration:none;font-size:12px;font-weight:600">${icon("ph-ticket")} 예매하기 →</a>` : ""}
+      <div class="btn-row">
+        <a class="btn btn--kakao" href="${mapLink}" target="_blank" rel="noopener">${icon("ph-map-pin")} ${mapLinkLabel}</a>
+        ${poi.story_url ? `<a class="btn btn--secondary" href="${escape(poi.story_url)}" target="_blank" rel="noopener">${icon("ph-book-open")} 비짓부산</a>` : ""}
+        ${poi.url && poi.url !== poi.story_url ? `<a class="btn btn--ghost" href="${escape(poi.url)}" target="_blank" rel="noopener">${icon("ph-globe")} 홈페이지</a>` : ""}
+        ${_bookingRequired(poi) && poi.url ? `<a class="btn btn--danger" href="${escape(poi.url)}" target="_blank" rel="noopener">${icon("ph-ticket")} 예매하기 →</a>` : ""}
       </div>
     </div>
-  `;
-  _bindDetailBack();
-
-  // 시트 half 로 올려서 상세 보이게 (클릭 피드백 강화)
-  const sheet = document.getElementById("sheet");
-  if (sheet.classList.contains("sheet-peek")) {
-    sheet.classList.replace("sheet-peek", "sheet-half");
-  }
+  `, detailOpts);   // 시트 peek → half 는 openDetail 이 올린다
 
   // Phase 2: 클릭 시 우리 지도에 선택 위치 핀 표시 + 시트 가림 방지 offset pan
   markSelectedOnMap(poi.lat, poi.lon, poi.title);
@@ -594,15 +989,15 @@ function renderVenueDetail(poi) {
     </div>` : "";
   const mapLink = `https://map.kakao.com/link/to/${encodeURIComponent(poi.title)},${poi.lat},${poi.lon}`;
   return `
-    <div class="card" style="border-left:3px solid ${catDef.color}">
+    <div class="card detail-card venue-detail" data-cat="${escape(poi.category || "")}">
       <div class="card-title">${icon(catDef.icon || "ph-map-pin")} ${escape(poi.title)}</div>
       <div class="card-meta">${escape(catLabel)} 공간 · 진행 ${active.length} · 예정 ${upcoming.length}${past.length ? " · 지난 " + past.length : ""}</div>
       ${poi.address ? `<div class="card-meta">${icon("ph-map-pin")} ${escape(poi.address)}</div>` : ""}
-      ${section(`🔴 지금 진행중 ${active.length}건`, active, "active")}
-      ${section(`📅 예정 ${upcoming.length}건`, upcoming, "upcoming")}
-      ${!active.length && !upcoming.length ? `<div class="card-meta" style="margin-top:12px">현재/예정 행사 없음 ${past.length ? `(지난 행사 ${past.length}건)` : ""}</div>` : ""}
-      <div style="margin-top:12px">
-        <a href="${mapLink}" target="_blank" style="padding:6px 10px;background:#fee500;color:#000;border-radius:6px;text-decoration:none;font-size:12px">${icon("ph-map-pin")} 카카오맵 길찾기</a>
+      ${section(`${icon("ph-record")} 지금 진행중 ${active.length}건`, active, "active")}
+      ${section(`${icon("ph-calendar-blank")} 예정 ${upcoming.length}건`, upcoming, "upcoming")}
+      ${!active.length && !upcoming.length ? `<div class="card-meta venue-empty">현재/예정 행사 없음 ${past.length ? `(지난 행사 ${past.length}건)` : ""}</div>` : ""}
+      <div class="btn-row">
+        <a class="btn btn--kakao" href="${mapLink}" target="_blank" rel="noopener">${icon("ph-map-pin")} 카카오맵 길찾기</a>
       </div>
     </div>
   `;
@@ -615,7 +1010,6 @@ function renderBlogDetail(poi) {
   const excerpt = poi.excerpt || poi.description || "";
   const tags = renderTags(poi.tags);
   const fullUrl = poi.url || poi.story_url;
-  const blogColor = CATEGORIES.blog?.color || "#ec4899";
 
   const metaLine = [
     sourceLabel ? `<span>${icon("ph-notebook")} ${escape(sourceLabel)}</span>` : "",
@@ -624,7 +1018,7 @@ function renderBlogDetail(poi) {
   ].filter(Boolean).join(" · ");
 
   return `
-    <div class="card blog-detail" style="border-left:3px solid ${blogColor}">
+    <div class="card detail-card blog-detail" data-cat="blog">
       <div class="blog-kicker">블로그 포스트</div>
       <div class="card-title">${escape(poi.title || "(제목 없음)")}</div>
       ${metaLine ? `<div class="card-meta blog-meta">${metaLine}</div>` : ""}
@@ -633,9 +1027,8 @@ function renderBlogDetail(poi) {
       ${tags}
       <div class="blog-note">※ 발췌문은 네이버 블로그 원문에서 일부만 가져온 것입니다.</div>
       ${fullUrl ? `
-        <div style="margin-top:12px">
-          <a href="${escape(fullUrl)}" target="_blank" rel="noopener"
-             style="display:inline-block;padding:10px 16px;background:${blogColor};color:#fff;border-radius:8px;text-decoration:none;font-weight:600;font-size:14px">
+        <div class="btn-row">
+          <a class="btn btn--naver" href="${escape(fullUrl)}" target="_blank" rel="noopener">
             ${icon("ph-arrow-square-out")} 네이버 블로그 원문 보기 →
           </a>
         </div>` : ""}
@@ -664,15 +1057,40 @@ function isBoilerplateVenue(v) {
 }
 
 // ───────── Phase 2: 카테고리 가시성 토글 (cluster + 개별 marker 동시 제어) ─────────
+// 켤 때는 마커를 클러스터러에 다시 맡긴다(clear → addMarkers) — 전엔 marker.setMap(map) 을 하나씩 불러
+// 클러스터를 건너뛴 핀이 수백 개 떴다(맛집 켜면 +561). 행사 3종은 지금 날짜 필터를 따른다.
+// 끌 때는 클러스터러를 비우고 개별 marker 도 명시적으로 내린다 — MarkerClusterer 가 minLevel 밖/직후에 놓치는 경우 즉시 숨김.
+// Showing hands the markers back to the clusterer (date-filtered for event categories) instead of
+// marker.setMap(map) one by one, which bypassed clustering. Hiding clears the clusterer and still hides each marker.
 function toggleCategoryVisibility(cat, visible) {
   const clusterer = clusterers[cat];
   if (clusterer) {
+    clusterer.clear();
     clusterer.setMap(visible ? map : null);
+    if (visible) clusterer.addMarkers(_markersToShow(cat));
   }
-  // 개별 marker 도 명시 제어 — MarkerClusterer 가 minLevel 밖/직후에 놓치는 경우 즉시 숨김
-  for (const { marker } of allMarkers[cat] || []) {
-    marker.setMap(visible ? map : null);
+  if (!visible) {
+    for (const { marker } of allMarkers[cat] || []) marker.setMap(null);
   }
+}
+// 카테고리 필터 칩이 켜져 있는가 (칩이 없는 카테고리는 켜진 것으로) / is the category's filter chip on?
+function _categoryOn(cat) {
+  const chip = document.querySelector(`.filter-chip[data-cat="${cat}"]`);
+  return !chip || (chip.getAttribute("aria-pressed") === "true" && !chip.disabled);
+}
+// 지도에 올릴 마커 — 행사 3종은 날짜 필터(지난 행사 제외, 예정·날짜 미상은 반투명), 나머지 카테고리는 전부.
+// Markers to put on the map: event categories follow the date filter (past dropped, upcoming/unknown dimmed).
+function _markersToShow(cat, target = currentTargetDate) {
+  const items = allMarkers[cat] || [];
+  if (!["festival", "exhibition", "performance"].includes(cat)) return items.map(m => m.marker);
+  const show = [];
+  for (const { marker, poi } of items) {
+    const kind = classifyPoi(poi, target);
+    if (kind === "active")        { show.push(marker); marker.setOpacity(1.0); }
+    else if (kind === "upcoming") { show.push(marker); marker.setOpacity(0.55); }
+    else if (kind === "unknown")  { show.push(marker); marker.setOpacity(0.55); }
+  }
+  return show;
 }
 
 // ───────── Phase 2: 클릭 피드백 펄스 ─────────
@@ -706,18 +1124,47 @@ function markSelectedOnMap(lat, lon, title) {
   });
   _selOverlay.setMap(map);
   pulseMarker(new kakao.maps.LatLng(lat, lon));   // 진입 시 시선 유도 펄스
-  panToWithSheetOffset(lat, lon);
+  panToWithSheetOffset(lat, lon, el);
 }
 function clearSelectedOnMap() {
   if (_selOverlay) { _selOverlay.setMap(null); _selOverlay = null; }
 }
 
 // ───────── Phase 2: 시트 가림 방지 offset pan ─────────
-function panToWithSheetOffset(lat, lon) {
+// 지도에서 실제로 보이는 세로 구간(뷰포트 px) — 위는 상단바 아래, 아래는 (모바일 지도 탭) 시트가 멈출 윗변.
+// 시트 위치는 상태 클래스(peek/half/full)의 최종값으로 계산한다(전환 애니메이션 중간값이 아니라). 데스크톱은 시트가 지도 밖(오른쪽 패널).
+// 모바일 다른 탭(지도가 가려짐)은 null → 예전 방식 보정.
+// Visible map band: below the top bar, above where the sheet will settle (final state, not mid-transition). Desktop: no sheet.
+function _mapVisibleBand() {
+  const vh = window.innerHeight;
+  const topbar = document.getElementById("topbar");
+  const top = topbar && topbar.offsetHeight > 0 ? topbar.getBoundingClientRect().bottom : 0;
+  if (_isDesktop()) return { top, bottom: vh };
+  const sheet = document.getElementById("sheet");
+  if (!sheet || document.body.dataset.view !== "map") return null;
+  const h = sheet.offsetHeight;
+  const peekH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--sheet-peek-h")) || 120;
+  const shift = sheet.classList.contains("sheet-full") ? 0 : sheet.classList.contains("sheet-half") ? h / 2 : h - peekH;
+  return { top, bottom: sheet.offsetTop + shift };
+}
+
+// 선택 핀(라벨+점, 좌표 위로 그려짐)이 지도의 보이는 구간 한가운데 오도록 이동 (V9).
+// 데스크톱은 시트 보정 없음(패널이 지도 옆) → 상단바 아래 영역의 가운데. 모바일 지도 탭은 시트가 멈출 윗변 기준.
+// Pan so the selected pin (drawn above its coordinate) sits in the middle of the visible map band.
+function panToWithSheetOffset(lat, lon, pinEl) {
   try {
     const proj = map.getProjection();
     const pt = proj.pointFromCoords(new kakao.maps.LatLng(lat, lon));
-    const offsetY = Math.max(120, Math.floor(window.innerHeight * 0.2));
+    const mapH = document.getElementById("map")?.clientHeight || window.innerHeight;
+    const band = _mapVisibleBand();
+    let offsetY;
+    if (band && band.bottom - band.top >= 120) {
+      const pinH = pinEl?.offsetHeight || 44;
+      const wantY = (band.top + band.bottom) / 2 + pinH / 2;   // 좌표(핀 아래 끝)가 올 화면 y / screen y of the pin's anchor
+      offsetY = Math.round(mapH / 2 - wantY);
+    } else {
+      offsetY = Math.max(120, Math.floor(window.innerHeight * 0.2));   // 모바일 다른 탭: 예전 보정 / legacy offset
+    }
     const newPt = new kakao.maps.Point(pt.x, pt.y + offsetY);
     const newCoord = proj.coordsFromPoint(newPt);
     map.panTo(newCoord);
@@ -728,6 +1175,8 @@ function panToWithSheetOffset(lat, lon) {
 
 // ───────── init ─────────
 async function init() {
+  observeLayoutVars();   // --topbar-h · --sheet-peek-h 먼저 기록 (시트 위치가 이 값을 쓴다)
+  observeChipRowFade();  // 날짜 칩 줄이 화면보다 넓으면 잘린 끝을 흐리게 (V2)
   $status.textContent = "지도 로딩 중…";
   await loadKakaoSDK();
 
@@ -902,8 +1351,7 @@ async function init() {
   $status.textContent = `${totalPoi}개 POI · 날씨 격자 ${weatherShort.cells || 0}개`;
   renderFreshness(manifest);
 
-  // 초기: 오늘의 부산 하이라이트 (applyDateFilter 가 곧 다시 호출)
-  renderTodayHighlights(new Date());
+  // (첫 목록 렌더는 아래 "보던 상태 복원" 의 setViewMode 한 번뿐 — 기본값으로 먼저 그렸다 바꾸는 깜빡임 없음)
 
   // Phase E — 카테고리 필터 collapse 토글 (default 닫힘, 헤더 슬림화)
   const filterToggle = document.getElementById("filter-toggle");
@@ -913,49 +1361,47 @@ async function init() {
       const opening = filterRow.hidden;
       filterRow.hidden = !opening;
       filterToggle.setAttribute("aria-expanded", String(opening));
-      const caret = filterToggle.querySelector(".ft-caret");
-      if (caret) caret.textContent = opening ? "⏶" : "⏷";
+      setCaret(filterToggle.querySelector(".ft-caret"), opening);
     });
   }
 
-  // 카테고리 필터 토글 — Phase 2: toggleCategoryVisibility 로 즉시 반응 보장
-  document.querySelectorAll(".filter input[data-cat]").forEach(chk => {
-    chk.addEventListener("change", () => {
-      toggleCategoryVisibility(chk.dataset.cat, chk.checked);
+  // 카테고리 필터 칩 — aria-pressed 가 켜짐/꺼짐 상태. Phase 2: toggleCategoryVisibility 로 즉시 반응 보장
+  // Filter chips: aria-pressed holds on/off; click toggles marker visibility immediately.
+  document.querySelectorAll(".filter-chip[data-cat]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      if (btn.disabled) return;
+      const on = btn.getAttribute("aria-pressed") !== "true";
+      btn.setAttribute("aria-pressed", String(on));
+      toggleCategoryVisibility(btn.dataset.cat, on);
     });
-    // 초기: 체크 해제 카테고리는 명시적으로 숨김 (cluster + 개별 marker 동시 제어)
-    if (!chk.checked) {
-      toggleCategoryVisibility(chk.dataset.cat, false);
+    // 초기: 꺼진 카테고리는 명시적으로 숨김 (cluster + 개별 marker 동시 제어)
+    if (btn.getAttribute("aria-pressed") !== "true") {
+      toggleCategoryVisibility(btn.dataset.cat, false);
     }
   });
 
   // 빈 카테고리 비활성화 (data=0 필터는 헛클릭 방지 위해 disabled + '준비 중' 툴팁)
   lockEmptyFilters();
 
-  // Chip 토글 (날짜 preset → 축제 필터 + 날씨 배지)
-  document.querySelectorAll(".chip").forEach(btn => {
+  // 날짜 칩 토글 (날짜 preset → 축제 필터 + 날씨 배지). 목록 줄 .chip 과 섞이지 않게 .date-chip 만 잡는다 (B8)
+  // 상세가 열려 있으면 먼저 닫고(push 한 상세면 history 로 되돌아간 뒤) 날짜를 바꾼다.
+  document.querySelectorAll(".date-chip[data-preset]").forEach(btn => {
     btn.addEventListener("click", () => {
       if (btn.dataset.preset === "custom") {
         openCustomDatePicker(btn);
         return;
       }
-      document.querySelectorAll(".chip").forEach(b => b.classList.remove("active"));
-      btn.classList.add("active");
       const target = resolvePreset(btn.dataset.preset);
-      if (target) {
+      if (!target) return;
+      _runAfterDetailClosed(() => {
+        setActiveDateChip(btn);
         applyDateFilter(target);
         refreshWeatherBadges(target);
-      }
+      });
     });
   });
 
-  // Sheet 스냅
-  const sheet = document.getElementById("sheet");
-  document.querySelector(".sheet-handle").addEventListener("click", () => {
-    if (sheet.classList.contains("sheet-peek"))      sheet.classList.replace("sheet-peek", "sheet-half");
-    else if (sheet.classList.contains("sheet-half")) sheet.classList.replace("sheet-half", "sheet-full");
-    else                                              sheet.classList.replace("sheet-full", "sheet-peek");
-  });
+  // (시트 핸들 탭 = peek → half → full 순환은 enableSheetDrag 가 드래그와 함께 처리)
 
   // FAB
   document.getElementById("fab-locate").addEventListener("click", () => {
@@ -974,42 +1420,157 @@ async function init() {
     zoomTimer = setTimeout(() => refreshWeatherBadges(currentTargetDate), 200);
   });
 
-  // 초기: 요일에 맞는 기본 preset(목~일 = 이번 주말) 기준 필터 + 배지
-  const initPreset = defaultPreset();
-  const initTarget = resolvePreset(initPreset) || new Date();
-  document.querySelectorAll(".chip[data-preset]").forEach(b =>
-    b.classList.toggle("active", b.dataset.preset === initPreset));
-  applyDateFilter(initTarget);
+  // ── 보던 상태 복원 ① 날짜 — 저장된 preset(같은 날이면 직접 고른 날짜까지), 없으면 요일 기본값(목~일 = 이번 주말) ──
+  // Restore step 1 (date): saved preset/date, else the weekday default. Markers + badges only; the list renders once below.
+  const savedUi = _loadUiState();
+  const { preset: initPreset, target: initTarget } = _initialDate(savedUi);
+  const initChip = document.querySelector(`.date-chip[data-preset="${initPreset}"]`);
+  setActiveDateChip(initChip);
+  if (initPreset === "custom" && initChip) {
+    initChip.innerHTML = `${icon("ph-calendar-blank")} ${escape(_localIso(initTarget).slice(5))}`;
+  }
+  applyDateFilter(initTarget, { render: false });
   refreshWeatherBadges(initTarget);
 
-  // Bottom sheet 터치 드래그 (peek ↔ half ↔ full)
+  // Bottom sheet 드래그 (지도 탭·모바일: 손가락을 따라오고 속도·거리로 peek/half/full 스냅) + --sheet-visible
   enableSheetDrag();
+  observeSheetVisible();
 
-  // 탭 전환 (지도 ↔ 코스 ↔ 읽을거리)
+  // 탭 전환 (오늘 ↔ 지도 ↔ 코스 ↔ 읽을거리) — 하단 탭바 .bottom-nav 의 .tab[data-view].
+  // 활성 표시(.active · aria-selected · tabindex)는 setViewMode → syncTabs 가 맞춘다.
+  // 탭 전환은 replaceState(엔트리 안 늘림). 상세가 열려 있으면 먼저 닫는다(push 한 상세면 history 로 되돌아간 뒤).
   document.querySelectorAll(".tab[data-view]").forEach(btn => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".tab[data-view]").forEach(b => b.classList.remove("active"));
-      btn.classList.add("active");
-      setViewMode(btn.dataset.view);
-      if (btn.dataset.view !== "map") history.replaceState(null, "", "#" + btn.dataset.view);
-      else history.replaceState(null, "", location.pathname + location.search);
+      const view = btn.dataset.view;
+      _runAfterDetailClosed(() => {
+        setViewMode(view);
+        history.replaceState({ bt: "list" }, "", _baseUrl(view));
+      });
     });
   });
+  // 탭 키보드 이동 (WAI-ARIA tabs 패턴: ←/→/Home/End 로 옮기면서 바로 전환)
+  // Keyboard support for the tablist (arrow keys / Home / End move focus and activate).
+  const tabList = document.querySelector('.bottom-nav[role="tablist"]');
+  if (tabList) {
+    tabList.addEventListener("keydown", e => {
+      const tabs = [...tabList.querySelectorAll(".tab[data-view]")];
+      const i = tabs.indexOf(document.activeElement);
+      if (i < 0) return;
+      const next = e.key === "ArrowRight" ? (i + 1) % tabs.length
+        : e.key === "ArrowLeft" ? (i - 1 + tabs.length) % tabs.length
+        : e.key === "Home" ? 0
+        : e.key === "End" ? tabs.length - 1
+        : -1;
+      if (next < 0) return;
+      e.preventDefault();
+      tabs[next].focus();
+      tabs[next].click();
+    });
+  }
 
-  // 초기 뷰: URL 해시 우선, 없으면 'today' (default)
+  // ── 보던 상태 복원 ② 뷰(URL 해시 우선 → 저장된 뷰 → 'today') ③ 렌더 ④ 펼침 ⑤ 스크롤(rAF 2회) ⑥ 상세 ──
+  // Restore steps 2–6: view (hash wins) → render → expanded "more" → scroll (2× rAF) → detail.
   const hashView = (location.hash || "").replace("#", "");
-  const initView = (["today", "map", "course", "read"].includes(hashView)) ? hashView : "today";
-  const initBtn = document.querySelector(`.tab[data-view="${initView}"]`);
-  if (initBtn) {
-    document.querySelectorAll(".tab[data-view]").forEach(b => b.classList.remove("active"));
-    initBtn.classList.add("active");
-    setViewMode(initView);
+  const initView = _VIEWS.includes(hashView) ? hashView : _VIEWS.includes(savedUi?.view) ? savedUi.view : "today";
+  if (savedUi) {
+    for (const v of _VIEWS) {
+      const n = Number(savedUi.scroll?.[v]);
+      if (Number.isFinite(n) && n >= 0) _scrollByView[v] = n;
+    }
+    _expanded = new Set((Array.isArray(savedUi.expanded) ? savedUi.expanded : []).filter(k => /^[\w-]+$/.test(k)));
+    _expandedFor = typeof savedUi.date === "string" ? savedUi.date : null;
+  }
+  setViewMode(initView);              // 목록 렌더 + (같은 날짜면) 펼침 + 그 뷰의 스크롤
+  _restoreDetailAtInit(savedUi);      // 상세: 새로고침된 상세 엔트리 → 직접 링크 경로 → 저장된 key
+  _bindUiState();                     // 스크롤·펼침 기록, visibilitychange·pagehide 저장, popstate
+  _uiReady = true;
+  _saveUiState();
+}
+
+// 상단바 높이 · 지도 탭 peek 높이를 :root CSS 변수로 기록 (ResizeObserver 로 계속 갱신).
+//   --topbar-h     = #topbar 의 실제 높이(border-box, px) — 시트가 상단바 밑에서 시작하도록 (B2)
+//   --sheet-peek-h = 시트 윗변 ~ .sheet-header 아랫변 거리(px) = 핸들 영역 + 머리글. peek 에서 머리글 전부 보이게 (B3)
+// Writes --topbar-h and --sheet-peek-h on :root and keeps them current via ResizeObserver.
+function observeLayoutVars() {
+  const root = document.documentElement;
+  const topbar = document.getElementById("topbar");
+  const sheet = document.getElementById("sheet");
+  const handle = sheet?.querySelector(".sheet-handle");
+  const header = sheet?.querySelector(".sheet-header");
+  const write = () => {
+    if (topbar && topbar.offsetHeight > 0) {
+      root.style.setProperty("--topbar-h", `${Math.ceil(topbar.getBoundingClientRect().height)}px`);
+    }
+    // 머리글이 숨은 뷰(display:none)에서는 0 이 나오므로 이전 값을 유지한다
+    if (sheet && header && header.offsetHeight > 0) {
+      const peek = header.getBoundingClientRect().bottom - sheet.getBoundingClientRect().top;
+      if (peek > 0) root.style.setProperty("--sheet-peek-h", `${Math.ceil(peek)}px`);
+    }
+  };
+  write();
+  if (typeof ResizeObserver === "function") {
+    const ro = new ResizeObserver(write);
+    for (const el of [topbar, handle, header]) if (el) ro.observe(el);
   }
 }
 
+// 날짜 칩 줄(가로 스크롤)에서 첫/마지막 칩이 실제로 잘릴 때만 그쪽 끝을 흐리게 → "옆으로 더 있음" 신호 (V2).
+// 줄의 여백(padding)만 넘치는 경우는 칩이 다 보이므로 흐리지 않는다. 칩 글자('날짜 선택' → '12-20')가 바뀌어도 다시 잰다.
+// Toggle .fade-start / .fade-end on the date-chip row only when the first/last chip is actually clipped.
+function observeChipRowFade() {
+  const row = document.querySelector("#topbar .chip-row");
+  if (!row) return;
+  let raf = 0;
+  const update = () => {
+    raf = 0;
+    const chips = row.querySelectorAll(".date-chip");
+    if (!chips.length) return;
+    const box = row.getBoundingClientRect();
+    row.classList.toggle("fade-start", chips[0].getBoundingClientRect().left < box.left - 1);
+    row.classList.toggle("fade-end", chips[chips.length - 1].getBoundingClientRect().right > box.right + 1);
+  };
+  const schedule = () => { if (!raf) raf = requestAnimationFrame(update); };
+  row.addEventListener("scroll", schedule, { passive: true });
+  if (typeof ResizeObserver === "function") {
+    const ro = new ResizeObserver(schedule);
+    ro.observe(row);
+    row.querySelectorAll(".date-chip").forEach(c => ro.observe(c));
+  }
+  update();
+}
+
+// 하단 탭바 활성 표시 동기화 — .active(기존 CSS 훅) + aria-selected + 로빙 tabindex
+// Sync tab state: .active, aria-selected, roving tabindex.
+function syncTabs(view) {
+  document.querySelectorAll(".tab[data-view]").forEach(b => {
+    const on = b.dataset.view === view;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-selected", String(on));
+    b.tabIndex = on ? 0 : -1;
+  });
+}
+
+// 날짜 칩 하나만 켜기 — .active + aria-pressed. btn 이 null 이면 전부 끈다.
+// Exactly one date chip pressed (.active + aria-pressed).
+function setActiveDateChip(btn) {
+  document.querySelectorAll(".date-chip[data-preset]").forEach(b => {
+    const on = b === btn;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+}
+
 function setViewMode(mode) {
+  if (!_VIEWS.includes(mode)) mode = "today";
+  // 떠나는 뷰의 스크롤 기억 (열린 상세는 먼저 닫는다 — 닫히며 목록 스크롤이 돌아온 뒤 읽는다)
+  // Remember the leaving view's scroll; an open detail closes first so the list scroll is what gets read.
+  const prevView = document.body.dataset.view;
+  _closeDetailForListRender();
+  const sheetBody = _sheetBody();
+  if (prevView && sheetBody && !_scrollLock) _scrollByView[prevView] = sheetBody.scrollTop;
   // body.dataset.view 가 "today/map/course/read" — CSS 가 #map hidden 등 자동 처리
   document.body.dataset.view = mode;
+  syncTabs(mode);
   document.body.classList.toggle("view-read", mode === "read" || mode === "course");
   document.body.classList.toggle("view-blog", mode === "read");
   document.body.classList.toggle("view-course", mode === "course");
@@ -1030,8 +1591,8 @@ function setViewMode(mode) {
     sheet.classList.add("sheet-full");
     renderCourseList();
   } else {
-    // map 뷰 — 마커 보기 위주, sheet 는 peek 으로
-    sheet.classList.remove("sheet-full");
+    // map 뷰 — 마커 보기 위주, sheet 는 peek 으로 (상태 클래스는 하나만)
+    ["sheet-full", "sheet-half"].forEach(c => sheet.classList.remove(c));
     sheet.classList.add("sheet-peek");
     // 마커 상호작용 위해 카드는 비워둠 (마커 클릭 시 detail 노출)
     $list.innerHTML = `<div class="map-hint card"><div class="card-meta">${icon("ph-cursor-click")} 지도 마커를 눌러 상세를 확인하세요.</div></div>`;
@@ -1039,6 +1600,10 @@ function setViewMode(mode) {
     // Kakao Map relayout — 숨겼다가 보이면 paint 갱신
     if (window.kakao?.maps?.Map && map) setTimeout(() => map.relayout(), 50);
   }
+  // 같은 날짜로 다시 그린 오늘 목록이면 펼쳤던 '더 보기' 복원, 그리고 이 뷰에서 보던 스크롤 위치로
+  if (mode === "today") _afterTodayListRender();
+  _restoreScroll(mode === "map" ? 0 : (_scrollByView[mode] || 0));
+  _saveUiState();
 }
 
 // ───────── Course 모드 ─────────
@@ -1066,13 +1631,17 @@ function _galmaetCoursesGrouped() {
 }
 
 function _walkingTourCourses() {
-  const guides = window.__data?.guides?.guides || [];
+  // 가이드 배열은 init 이 window.__guides 에 둔다(window.__data 엔 guides 가 없다 → 예전엔 늘 0건, V7). 읽을거리 탭과 같은 출처.
+  // Guides live in window.__guides (set in init; __data has no guides key) — same source as the read tab.
+  const guides = window.__guides || [];
   return guides.filter(g => g.subtype === "도보코스").map(g => ({
     type: "walking",
     title: g.title,
-    subtitle: g.transport ? "🚌 대중교통 안내 포함" : null,
+    subtitle: g.transport ? "대중교통 안내 포함" : null,   // 렌더 때 ph-bus 아이콘을 붙인다
     image: g.image,
-    excerpt: g.excerpt || g.description,
+    // 읽을거리 탭과 같은 description 우선 — excerpt 는 원문 HTML(<p class=…>)이 섞여 있어(도보 66건 중 28건) 글자로 보인다. 남은 태그도 벗긴다.
+    // Prefer description (what the read tab shows); excerpt carries raw HTML in 28/66 walking guides. Strip any tags left.
+    excerpt: (g.description || g.excerpt || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim(),
     transport: g.transport,
     tip: g.tip,
     story_url: g.story_url || g.url,
@@ -1084,17 +1653,20 @@ function _renderCourseFilter() {
   const walkingCount = _walkingTourCourses().length;
   const vbCount = (coursesData?.courses || []).length;
   const filters = [
-    { key: "all", label: `전체 ${galmaetCount + walkingCount + vbCount}` },
-    { key: "walking", label: `🚶 도보 ${walkingCount}` },
-    { key: "vb", label: `🚗 종합 ${vbCount}` },
-    { key: "galmaet", label: `🥾 갈맷길 ${galmaetCount}` },
+    { key: "all", label: `전체 ${galmaetCount + walkingCount + vbCount}`, n: galmaetCount + walkingCount + vbCount },
+    { key: "walking", icon: "ph-person-simple-walk", label: `도보 ${walkingCount}`, n: walkingCount },
+    { key: "vb", icon: "ph-car", label: `종합 ${vbCount}`, n: vbCount },
+    { key: "galmaet", icon: "ph-person-simple-hike", label: `갈맷길 ${galmaetCount}`, n: galmaetCount },
   ];
-  return `<div class="course-filter-row">${filters.map(f =>
-    `<button class="course-filter-chip${_courseFilter === f.key ? " active" : ""}" data-filter="${f.key}">${escape(f.label)}</button>`
-  ).join("")}</div>`;
+  // 0건 칩은 지도 필터 칩처럼 .is-empty + disabled (헛클릭 방지) / empty chips: .is-empty + disabled, like the map filter chips
+  return `<div class="course-filter-row">${filters.map(f => {
+    const empty = f.key !== "all" && f.n === 0;
+    return `<button type="button" class="course-filter-chip${_courseFilter === f.key ? " active" : ""}${empty ? " is-empty" : ""}" data-filter="${f.key}" aria-pressed="${_courseFilter === f.key}"${empty ? " disabled" : ""}>${f.icon ? icon(f.icon) : ""}${escape(f.label)}</button>`;
+  }).join("")}</div>`;
 }
 
 function renderCourseList() {
+  _closeDetailForListRender();   // 목록을 새로 그리면 열린 상세는 닫는다
   const galmaetCourses = _galmaetCoursesGrouped();
   const walkingCourses = _walkingTourCourses();
   const vbCourses = (coursesData?.courses || []);
@@ -1110,7 +1682,7 @@ function renderCourseList() {
     return `<div class="card course-card galmaet-course" data-galmaet="${g.course_no}">
       <div class="course-body">
         <div class="card-title">
-          <span class="course-badge galmaet-badge">🥾 ${g.course_no}코스</span>
+          <span class="course-badge galmaet-badge">${icon("ph-person-simple-hike")} ${g.course_no}코스</span>
           ${escape(g.title)}
         </div>
         <div class="card-meta">${g.stops.length}개 stops · 도보 산책</div>
@@ -1131,11 +1703,11 @@ function renderCourseList() {
       ${thumb}
       <div class="course-body">
         <div class="card-title">
-          <span class="course-badge walking-badge">🚶 도보</span>
+          <span class="course-badge walking-badge">${icon("ph-person-simple-walk")} 도보</span>
           ${escape(w.title || "")}
         </div>
-        ${w.subtitle ? `<div class="card-meta">${escape(w.subtitle)}</div>` : ""}
-        ${w.tip ? `<div class="card-meta">♿ ${escape(w.tip.slice(0, 50))}</div>` : ""}
+        ${w.subtitle ? `<div class="card-meta">${icon("ph-bus")} ${escape(w.subtitle)}</div>` : ""}
+        ${w.tip ? `<div class="card-meta">${icon("ph-wheelchair")} ${escape(w.tip.slice(0, 50))}</div>` : ""}
         ${w.excerpt ? `<div class="card-excerpt">${escape(w.excerpt.slice(0, 160))}</div>` : ""}
         ${storyBtn}
       </div>
@@ -1157,7 +1729,7 @@ function renderCourseList() {
       ${thumb}
       <div class="course-body">
         <div class="card-title">
-          <span class="course-badge">🚗 ${c.duration ? escape(c.duration) : "종합"}</span>
+          <span class="course-badge">${icon("ph-car")} ${c.duration ? escape(c.duration) : "종합"}</span>
           ${escape(c.title || "")}
         </div>
         <div class="card-meta">${poisCount}개 POI${c.views ? ` · 조회 ${c.views.toLocaleString()}` : ""}${c.rating ? ` · ★${c.rating}` : ""}</div>
@@ -1172,13 +1744,13 @@ function renderCourseList() {
   let bodyHTML = "";
   const f = _courseFilter;
   if (f === "all" || f === "walking") {
-    if (walkingCardsHTML) bodyHTML += `<div class="course-section-header">🚶 도보 코스 (테마 큐레이션)</div>${walkingCardsHTML}`;
+    if (walkingCardsHTML) bodyHTML += `<div class="course-section-header">${icon("ph-person-simple-walk")}<span>도보 코스 (테마 큐레이션)</span></div>${walkingCardsHTML}`;
   }
   if (f === "all" || f === "vb") {
-    if (vbCardsHTML) bodyHTML += `<div class="course-section-header">🚗 종합 코스 (1박2일·하루)</div>${vbCardsHTML}`;
+    if (vbCardsHTML) bodyHTML += `<div class="course-section-header">${icon("ph-car")}<span>종합 코스 (1박2일·하루)</span></div>${vbCardsHTML}`;
   }
   if (f === "all" || f === "galmaet") {
-    if (galmaetCardsHTML) bodyHTML += `<div class="course-section-header">🥾 갈맷길 (영구 도보 인프라)</div>${galmaetCardsHTML}`;
+    if (galmaetCardsHTML) bodyHTML += `<div class="course-section-header">${icon("ph-person-simple-hike")}<span>갈맷길 (영구 도보 인프라)</span></div>${galmaetCardsHTML}`;
   }
 
   $list.innerHTML = _renderCourseFilter() + bodyHTML;
@@ -1296,13 +1868,13 @@ let _blogFilter = "all";
 // Step 2 Wave 2 — 자체 발행 콘텐츠 카드 (read 탭 상단)
 function _contentCard(c) {
   const aiBadge = c.ai_assisted
-    ? `<span class="ai-badge" title="${escape(c.ai_disclosure || 'AI 보조 작성')}">🤖 AI 보조</span>`
+    ? `<span class="ai-badge" title="${escape(c.ai_disclosure || 'AI 보조 작성')}">${icon("ph-robot")} AI 보조</span>`
     : "";
   const date = (c.published_at || "").slice(0, 10);
   const tags = (c.tags || []).slice(0, 3)
     .map(t => `<span class="blog-card-tag">${escape(t)}</span>`).join("");
   return `<a class="card content-card" href="/content/${escape(c.slug)}" data-content-slug="${escape(c.slug)}">
-    <div class="card-meta">✍️ 발행 · ${escape(date)} ${aiBadge}</div>
+    <div class="card-meta">${icon("ph-pen-nib")} 발행 · ${escape(date)} ${aiBadge}</div>
     <div class="card-title">${escape(c.title)}</div>
     ${c.excerpt ? `<div class="card-excerpt">${escape(c.excerpt)}</div>` : ""}
     ${tags ? `<div class="blog-card-tags">${tags}</div>` : ""}
@@ -1310,6 +1882,7 @@ function _contentCard(c) {
 }
 
 function renderBlogFeed() {
+  _closeDetailForListRender();   // 목록을 새로 그리면 열린 상세는 닫는다
   const blogs = window.__blogPosts || [];
   const guides = window.__guides || [];
   const contentItems = window.__content || [];
@@ -1340,15 +1913,15 @@ function renderBlogFeed() {
   };
   const chipsHTML = `<div class="blog-filter-row">${[
     { k: "all", l: `전체 ${counts.all}` },
-    { k: "walking", l: `🚶 도보 ${counts.walking}` },
-    { k: "foodie", l: `🥘 향토음식 ${counts.foodie}` },
-    { k: "general", l: `📖 매거진 ${counts.general}` },
-  ].map(c => `<button class="blog-filter-chip${_blogFilter === c.k ? " active" : ""}" data-filter="${c.k}">${escape(c.l)}</button>`).join("")}</div>`;
+    { k: "walking", i: "ph-person-simple-walk", l: `도보 ${counts.walking}` },
+    { k: "foodie", i: "ph-cooking-pot", l: `향토음식 ${counts.foodie}` },
+    { k: "general", i: "ph-book-open", l: `매거진 ${counts.general}` },
+  ].map(c => `<button type="button" class="blog-filter-chip${_blogFilter === c.k ? " active" : ""}" data-filter="${c.k}" aria-pressed="${_blogFilter === c.k}">${c.i ? icon(c.i) : ""}${escape(c.l)}</button>`).join("")}</div>`;
 
   // 자체 발행 콘텐츠 섹션 — chip filter 무관하게 항상 상단 (있을 때만)
   const contentSectionHTML = contentItems.length
     ? `<div class="content-section">
-        <div class="section-title">✍️ 주말부산 발행</div>
+        <div class="section-title">${icon("ph-pen-nib")}<span>주말부산 발행</span></div>
         ${contentItems.slice(0, 8).map(_contentCard).join("")}
       </div>`
     : "";
@@ -1358,8 +1931,11 @@ function renderBlogFeed() {
     const isGuide = p._kind === "guide";
     const src = isGuide ? "비짓부산 매거진" : (p.source || "").replace("naver_blog:", "");
     const date = (p.start || "").slice(0, 10);
-    const label = isGuide && p.subtype === "도보코스" ? "🚶 도보 코스 · 비짓부산"
-                : isGuide && p.subtype === "향토음식" ? "🥘 향토음식 · 부산푸디투어"
+    const labelIcon = isGuide && p.subtype === "도보코스" ? "ph-person-simple-walk"
+                    : isGuide && p.subtype === "향토음식" ? "ph-cooking-pot"
+                    : "";
+    const label = isGuide && p.subtype === "도보코스" ? "도보 코스 · 비짓부산"
+                : isGuide && p.subtype === "향토음식" ? "향토음식 · 부산푸디투어"
                 : isGuide ? "GUIDE · 비짓부산 매거진"
                 : p.category === "festival" ? "FESTIVAL · 축제"
                 : p.subtype === "performance" ? "PERFORMANCE · 공연"
@@ -1375,7 +1951,7 @@ function renderBlogFeed() {
       ? `<div class="blog-card-tags">${tags.map(t => `<span class="blog-card-tag">${escape(t)}</span>`).join("")}</div>`
       : "";
     const url = p.url || p.story_url;
-    const linkLabel = isGuide ? "📖 비짓부산 →" : "원문 →";
+    const linkLabel = isGuide ? `${icon("ph-book-open")} 비짓부산 →` : "원문 →";
     // url 없고 description 길면 클릭 시 inline expand
     const fullText = p.description || "";
     const expandable = !url && fullText.length > leadLen;
@@ -1385,14 +1961,14 @@ function renderBlogFeed() {
     return `<article class="blog-card${featured}${isGuide ? " blog-card-guide" : ""}${expandable ? " blog-card-expandable" : ""}${p.image ? " blog-card-with-image" : ""}" data-idx="${i}">
       ${imgHTML}
       <div class="blog-card-body">
-        <div class="blog-card-category">${escape(label)}</div>
+        <div class="blog-card-category">${labelIcon ? icon(labelIcon) + " " : ""}${escape(label)}</div>
         ${tagHTML}
         <h3 class="blog-card-title">${escape(p.title)}</h3>
         ${lead ? `<p class="blog-card-lead">${lead}</p>` : ""}
         ${expandable ? `<div class="blog-card-fulltext" hidden>${escape(fullText)}</div>` : ""}
         <div class="blog-card-meta">
           <span>${escape(src)}${date ? " · " + escape(date) : ""}</span>
-          ${url ? `<a class="blog-card-readmore" href="${escape(url)}" target="_blank" rel="noopener">${linkLabel}</a>` : (expandable ? `<button class="blog-card-readmore blog-card-expand-btn" type="button">▾ 전체 보기</button>` : "")}
+          ${url ? `<a class="blog-card-readmore" href="${escape(url)}" target="_blank" rel="noopener">${linkLabel}</a>` : (expandable ? `<button class="blog-card-readmore blog-card-expand-btn" type="button" aria-expanded="false">${icon("ph-caret-down")} 전체 보기</button>` : "")}
         </div>
       </div>
     </article>`;
@@ -1416,7 +1992,10 @@ function renderBlogFeed() {
       const expanded = !full.hidden;
       full.hidden = expanded;
       if (lead) lead.style.display = expanded ? "" : "none";
-      if (btn) btn.textContent = expanded ? "▾ 전체 보기" : "▴ 접기";
+      if (btn) {
+        btn.innerHTML = expanded ? `${icon("ph-caret-down")} 전체 보기` : `${icon("ph-caret-up")} 접기`;
+        btn.setAttribute("aria-expanded", String(!expanded));
+      }
     };
     card.addEventListener("click", toggle);
   });
@@ -1439,7 +2018,7 @@ function renderNarrativeHero() {
     <div class="narrative-hero-label">${escape(monthLabel)}</div>
     <h2 class="narrative-hero-title">${escape(pick.title)}</h2>
     ${lead ? `<p class="narrative-hero-lead">${lead}</p>` : ""}
-    <span class="narrative-hero-cta">📖 이번 달의 부산 이야기 · 읽을거리에서 전체 보기 →</span>
+    <span class="narrative-hero-cta">${icon("ph-book-open")} 이번 달의 부산 이야기 · 읽을거리에서 전체 보기 →</span>
   </article>`;
 }
 
@@ -1478,11 +2057,13 @@ function _foodieStoryFor(poi) {
 
 // 카테고리 우선순위: 축제 > 전시 > 공연 (사용자 결정 2026-04-26)
 const _BOOKING_CATEGORY_ORDER = { festival: 1, exhibition: 2, performance: 3 };
+// icon = Phosphor 클래스, short = 아이콘만 보일 때 화면낭독기가 읽을 카테고리 이름
+// icon is a Phosphor class; short is the spoken name when only the icon is shown.
 function _bookingCategoryGroup(p) {
-  if (p.category === "festival") return { key: "festival", label: "🎪 축제 사전 신청", icon: "🎪" };
-  if (p.category === "exhibition") return { key: "exhibition", label: "🎨 전시 도슨트·예약", icon: "🎨" };
-  if (p.category === "performance" || p.subtype === "performance") return { key: "performance", label: "🎭 공연 예매", icon: "🎭" };
-  return { key: "other", label: "🗓 기타 사전 예약", icon: "🗓" };
+  if (p.category === "festival") return { key: "festival", label: "축제 사전 신청", icon: "ph-confetti", short: "축제" };
+  if (p.category === "exhibition") return { key: "exhibition", label: "전시 도슨트·예약", icon: "ph-palette", short: "전시" };
+  if (p.category === "performance" || p.subtype === "performance") return { key: "performance", label: "공연 예매", icon: "ph-mask-happy", short: "공연" };
+  return { key: "other", label: "기타 사전 예약", icon: "ph-calendar-check", short: "기타" };
 }
 
 // 로컬 날짜 → "YYYY-MM-DD" (toISOString 은 UTC 라 KST 자정 전후로 하루 밀림)
@@ -1647,35 +2228,39 @@ function renderAiPickCard(target, events = [], targets = []) {
   const now = new Date();
   const todayIso = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;
   const staleNote = ai.valid_for && ai.valid_for !== todayIso
-    ? `<span class="ai-pick-stale">🕒 ${escape(ai.valid_for.slice(5).replace("-", "/"))} 생성</span>` : "";
-  const linkFor = (title, inner) => {
+    ? `<span class="ai-pick-stale">${icon("ph-clock")} ${escape(ai.valid_for.slice(5).replace("-", "/"))} 생성</span>` : "";
+  // 한 줄 = 버튼 하나(사이트 안에 상세가 있으면) 또는 글자만. 화살표는 눌리는 줄에만 붙는다
+  const rowFor = (title, body) => {
     const hit = _resolveAiTitle(title, events);
-    if (!hit) return inner;
+    if (!hit) return `<div class="ai-row"><span class="ai-row-body">${body}</span></div>`;
     targets.push(hit);
-    return `<button type="button" class="ai-link" data-ai="${targets.length - 1}">${inner}</button>`;
+    return `<button type="button" class="ai-row ai-link" data-ai="${targets.length - 1}"><span class="ai-row-body">${body}</span>${icon("ph-caret-right")}</button>`;
   };
+  // 요약 끝의 "⚠ 사전예약: 행사명 D-N"(scripts/ai_summary.py 규칙)은 본문에서 떼어 따로 보여 준다
+  const [, summary, alertText] = seg.summary.match(/^([\s\S]*?)\s*(?:⚠\uFE0F?\s*(사전예약:[\s\S]*))?$/);
   const placeIdx = _buildPlaceIndex();
-  const picksHTML = (seg.picks || []).slice(0, 3).map(p => {
+  const picks = (Array.isArray(seg.picks) ? seg.picks : []).filter(p => p?.title).slice(0, 3);
+  const picksHTML = picks.map(p => {
     const meta = placeIdx[p.title];
-    const menuLine = meta?.menu ? `<span class="ai-pick-menu">🍴 ${escape(meta.menu.slice(0, 40))}</span>` : "";
-    const gugunLine = meta?.gugun ? `<span class="ai-pick-gugun">📍 ${escape(meta.gugun)}</span>` : "";
-    const extras = [menuLine, gugunLine].filter(Boolean).join(" ");
-    return `<li>${linkFor(p.title, `<strong>${escape(p.title || "")}</strong>`)}${p.why ? ` — ${escape(p.why)}` : ""}${extras ? `<br>${extras}` : ""}</li>`;
+    const menuLine = meta?.menu ? `<span class="ai-pick-menu">${icon("ph-fork-knife")} ${escape(meta.menu.slice(0, 40))}</span>` : "";
+    const gugunLine = meta?.gugun ? `<span class="ai-pick-gugun">${icon("ph-map-pin")} ${escape(meta.gugun)}</span>` : "";
+    return `<li>${rowFor(p.title, `<strong>${escape(p.title)}</strong>${p.why ? `<span class="ai-row-why">${escape(p.why)}</span>` : ""}${menuLine}${gugunLine}`)}</li>`;
   }).join("");
-  const courses = (ai.courses || []).slice(0, 3);
-  const courseTabs = courses.length
-    ? `<div class="ai-courses">${courses.map((c, i) =>
-        `<details class="ai-course"${i === 0 ? " open" : ""}>
-          <summary>${escape(c.label || "코스")}${c.title ? ` · ${escape(c.title)}` : ""}</summary>
-          ${(c.stops || []).length ? `<ol class="ai-stops">${c.stops.map(s => `<li>${linkFor(s, escape(s))}</li>`).join("")}</ol>` : ""}
+  const courses = (Array.isArray(ai.courses) ? ai.courses : []).filter(Boolean).slice(0, 3);
+  const coursesHTML = courses.map((c, i) =>
+    `<details class="ai-course"${i === 0 ? " open" : ""}>
+          <summary><span class="ai-course-head"><span class="ai-course-who">${escape(c.label || "코스")}</span>${c.title ? `<span class="ai-course-name">${escape(c.title)}</span>` : ""}</span>${icon("ph-caret-down")}</summary>
+          ${(c.stops || []).length ? `<ol class="ai-stops">${c.stops.map(s => `<li>${rowFor(s, escape(s))}</li>`).join("")}</ol>` : ""}
           ${c.note ? `<p class="ai-course-note">${escape(c.note)}</p>` : ""}
-        </details>`).join("")}</div>`
-    : "";
+        </details>`).join("");
   return `<article class="ai-pick" aria-label="AI ${escape(tag)}의 부산 추천">
-    <div class="ai-pick-label">🤖 AI Pick · ${escape(tag)}의 부산${wx ? ` · ${escape(wx)}` : ""}${staleNote}</div>
-    <p class="ai-pick-summary">${escape(seg.summary)}</p>
-    ${picksHTML ? `<ul class="ai-pick-list">${picksHTML}</ul>` : ""}
-    ${courseTabs}
+    <div class="ai-pick-label">${icon("ph-robot")}<span>AI Pick · ${escape(tag)}의 부산${wx ? ` · ${escape(wx)}` : ""}${staleNote}</span></div>
+    <p class="ai-pick-summary">${escape(summary)}</p>
+    ${alertText ? `<p class="ai-pick-alert">${icon("ph-warning-circle")}<span>${escape(alertText)}</span></p>` : ""}
+    ${picksHTML ? `<h3 class="ai-group-title">볼거리</h3>
+    <ul class="ai-pick-list">${picksHTML}</ul>` : ""}
+    ${coursesHTML ? `<h3 class="ai-group-title">추천 코스</h3>
+    <div class="ai-courses">${coursesHTML}</div>` : ""}
   </article>`;
 }
 
@@ -1743,7 +2328,7 @@ function _newItemsPool() {
 
 function _newItemHTML(p, idx) {
   const cat = CATEGORIES[p.category] || {};
-  const emoji = cat.emoji || "📌";
+  const catIcon = cat.icon || "ph-push-pin";
   const venue = p.gugun || p.venue || (p.address || "").split(" ").slice(1, 2).join("") || "";
   // story_excerpt(p.excerpt) 우선 → description. naver_local 의 raw 카테고리 코드
   // ("음식점>카페,디저트")는 화면 노이즈라 노출 안 함.
@@ -1753,8 +2338,8 @@ function _newItemHTML(p, idx) {
   else if (p.description && !isRawCategory(p.description)) meta = p.description.slice(0, 35);
   else if (p.start) meta = p.start.slice(5);
   return `<button class="new-card" data-idx="${idx}">
-    <span class="new-badge ${p._newKind === "신상" ? "is-naver" : ""}">🆕 ${escape(p._newKind)}</span>
-    <div class="new-title">${emoji} ${escape(p.title || "(제목 없음)")}</div>
+    <span class="new-badge ${p._newKind === "신상" ? "is-naver" : ""}">${icon("ph-sparkle")} ${escape(p._newKind)}</span>
+    <div class="new-title">${icon(catIcon)} ${escape(p.title || "(제목 없음)")}</div>
     <div class="new-meta">${escape(venue)}${meta ? " · " + escape(meta) : ""}</div>
   </button>`;
 }
@@ -1874,17 +2459,17 @@ function _popularEventsPool(target, limit = 10) {
 
 function _popularItemHTML(p, idx, kind) {
   const cat = CATEGORIES[p.category] || {};
-  const emoji = cat.emoji || "📌";
+  const catIcon = cat.icon || "ph-push-pin";
   // 맛집은 "📝 1499.5K" 같은 블로그 검색 총건수 대신 대표메뉴(없으면 업종) — 그 수치는 리뷰 수가 아니다
   const trailing = kind === "food"
-    ? (p.menu ? `🍴 ${escape(p.menu.split(/[,/]|￦|₩/)[0].trim().slice(0, 18))}` : `${emoji} ${cat.label || ""}`)
+    ? (p.menu ? `${icon("ph-fork-knife")} ${escape(p.menu.split(/[,/]|￦|₩/)[0].trim().slice(0, 18))}` : `${icon(catIcon)} ${cat.label || ""}`)
     : (p.start ? `${(p.start || "").slice(5)}${p.end && p.end !== p.start ? "~" + (p.end || "").slice(5) : ""}` : (p.venue || ""));
   const sub = kind === "food"
     ? (p.gugun ? escape(p.gugun) : "")
     : (p.venue ? escape(p.venue) : "");
   const thumb = p.image
     ? `<img class="popular-thumb" src="${escape(p.image)}" loading="lazy" onerror="this.style.display='none'" alt="">`
-    : `<div class="popular-thumb popular-thumb-empty">${emoji}</div>`;
+    : `<div class="popular-thumb popular-thumb-empty">${icon(catIcon)}</div>`;
   // 스토리/히스토리 — excerpt(story_excerpt) > description, 30자 미만은 카테고리 텍스트라 noise → 생략.
   // 블로그 발췌(excerpt)는 가게명으로 검색한 아무 글이라 다른 가게·행사 이야기가 섞인다 →
   // 발췌에 가게명이 들어 있을 때만 쓰고, 아니면 공식 설명(description)으로.
@@ -1937,30 +2522,28 @@ function showSeasonalDetail(label, kind) {
   const isFood = kind === "음식";
   const cleanLabel = label.replace(/\([^)]*\)/g, "").trim();
   const naverUrl = `https://search.naver.com/search.naver?query=${encodeURIComponent(`${cleanLabel} 부산${isFood ? " 맛집" : ""}`)}`;
-  const emoji = isFood ? "🍽" : (kind === "꽃·봄빛" ? "🌸" : "🏞");
+  const kindIcon = isFood ? "ph-fork-knife" : (kind === "꽃·봄빛" ? "ph-flower" : "ph-mountains");
   const matchHTML = matches.length
-    ? `<div class="card-meta" style="margin-top:10px">${icon("ph-map-pin")} 부산에서 즐기기 · 관련 장소 ${matches.length}곳</div>
+    ? `<div class="card-meta season-match-head">${icon("ph-map-pin")} 부산에서 즐기기 · 관련 장소 ${matches.length}곳</div>
        <div class="popular-grid season-matches">${matches.map((p, i) => _popularItemHTML(p, i, "food")).join("")}</div>`
     : `<div class="card-excerpt">앱에 등록된 '${escape(key || cleanLabel)}' 관련 장소는 아직 없어요. 아래 검색에서 정보·후기를 확인하세요.</div>`;
-  $list.innerHTML = _detailHeader() + `
-    <div class="card" style="border-left:3px solid #f59e0b">
-      <div class="card-title">${emoji} ${escape(label)}</div>
+  // 경로가 없는 상세 → 세션 메모리 키(obj:n). 뒤로가기로 돌아오면 reopen 으로 다시 그린다.
+  openDetail(_detailHeader() + `
+    <div class="card detail-card season-detail">
+      <div class="card-title">${icon(kindIcon)} ${escape(label)}</div>
       <div class="card-meta">${escape(kind)} · 부산 제철·계절</div>
       ${matchHTML}
-      <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
-        <a href="${naverUrl}" target="_blank" rel="noopener" style="padding:6px 10px;background:#03c75a;color:#fff;border-radius:6px;text-decoration:none;font-size:12px">🔎 네이버에서 '${escape(key || cleanLabel)}' 더 보기 →</a>
+      <div class="btn-row">
+        <a class="btn btn--naver" href="${naverUrl}" target="_blank" rel="noopener">${icon("ph-magnifying-glass")} 네이버에서 '${escape(key || cleanLabel)}' 더 보기 →</a>
       </div>
-    </div>`;
-  _bindDetailBack();
-  // 관련 장소 카드 클릭 → 상세
-  $list.querySelectorAll(".season-matches .popular-card").forEach(btn => {
+    </div>`, { key: _memKey(`season|${kind}|${label}`), reopen: () => showSeasonalDetail(label, kind) });
+  // 관련 장소 카드 클릭 → 상세 (상세 컨테이너 기준으로 찾는다)
+  $detail.querySelectorAll(".season-matches .popular-card").forEach(btn => {
     btn.addEventListener("click", () => {
       const idx = Number(btn.dataset.idx);
       if (matches[idx]) showDetail(matches[idx]);
     });
   });
-  const sheet = document.getElementById("sheet");
-  if (sheet.classList.contains("sheet-peek")) sheet.classList.replace("sheet-peek", "sheet-half");
 }
 
 // ───────── Phase E 재배치: 한눈에 들어오는 "오늘/이번주말 뭐할지" ─────────
@@ -1969,7 +2552,7 @@ function showSeasonalDetail(label, kind) {
 function _nearbyItemHTML(p, idx) {
   const thumb = p.image
     ? `<img class="popular-thumb" src="${escape(p.image)}" loading="lazy" onerror="this.style.display='none'" alt="">`
-    : `<div class="popular-thumb popular-thumb-empty">🎪</div>`;
+    : `<div class="popular-thumb popular-thumb-empty">${icon("ph-confetti")}</div>`;
   const est = p.estimated === true;   // 연례축제 추정 이월분(예년 일정 기준)
   const yr = est && p.start ? (p.start || "").slice(0, 4) + ". " : "";  // 추정은 연도 표기
   const dateStr = p.start
@@ -1991,10 +2574,10 @@ function _nearbyItemHTML(p, idx) {
 
 // 🍜 부산 미식 가이드 카드 — popular-card 재사용, 배지 자리에 구·군(또는 '미쉐린 2026')
 function _mishikItemHTML(p, idx) {
-  const emoji = p.category === "cafe" ? "🍰" : "🍜";
+  const placeholderIcon = p.category === "cafe" ? "ph-cake" : "ph-bowl-food";
   const thumb = p.image
     ? `<img class="popular-thumb" src="${escape(p.image)}" loading="lazy" onerror="this.style.display='none'" alt="">`
-    : `<div class="popular-thumb popular-thumb-empty">${emoji}</div>`;
+    : `<div class="popular-thumb popular-thumb-empty">${icon(placeholderIcon)}</div>`;
   const genre = p.genre ? escape(p.genre) : (p.menu ? escape(p.menu) : "");
   const badge = p.badge || p.gugun || "미식";
   // 배지가 구·군을 이미 보여주면 meta엔 장르만, 아니면(동네·미쉐린 배지) 구를 덧붙임
@@ -2090,7 +2673,20 @@ function _dedupeEvents(sorted) {
   return kept;
 }
 
+// '더 보기' 버튼 — 기존 JS 훅 클래스(hookClass) + 공통 모양 .more-btn + 펼침 상태 저장용 data-more-key
+// "Show more" button: legacy hook class + shared .more-btn + data-more-key (section id for restore).
+function moreBtnHTML(hookClass, moreKey, label) {
+  return `<button class="${hookClass} more-btn" type="button" data-more-key="${moreKey}"><span>${escape(label)}</span>${icon("ph-caret-down")}</button>`;
+}
+// 미식 가이드 '전체 N곳 구별로 보기' ↔ '접기' 토글 안쪽 HTML / inner HTML of the mishik full-list toggle
+function mishikAllToggleInner(open, total) {
+  return open
+    ? `<span>접기</span>${icon("ph-caret-up")}`
+    : `<span>전체 ${total}곳 구별로 보기</span>${icon("ph-caret-down")}`;
+}
+
 function renderTodayHighlights(target) {
+  _closeDetailForListRender();   // 목록을 새로 그리면 열린 상세는 닫는다 (상세가 없으면 아무것도 안 함)
   target = target || new Date();
   const month = String(target.getMonth() + 1).padStart(2, "0");
 
@@ -2143,7 +2739,7 @@ function renderTodayHighlights(target) {
 
   const topBar = `<div class="highlight-hero">
     <div class="hh-date">${escape(heroDate)} · 부산</div>
-    <div class="hh-sub">${escape(heroSub)} · 추천 ${combined.length}건${reservations.length ? ` · 🗓 사전예약 ${reservations.length}` : ""}</div>
+    <div class="hh-sub">${escape(heroSub)} · 추천 ${combined.length}건${reservations.length ? ` · ${icon("ph-calendar-check")} 사전예약 ${reservations.length}` : ""}</div>
   </div>`;
 
   // ⓪ 상단 긴급 알림 — D-7 이내 실제 마감 먼저, 그다음 시작일 기준 + 오늘 발매 (중복 제거)
@@ -2155,7 +2751,7 @@ function renderTodayHighlights(target) {
     const itemHTML = ({ poi, idx, daysTo, refKind }) => {
       const grp = _bookingCategoryGroup(poi);
       const dLabel = daysTo === 0 ? "오늘" : `D-${daysTo}`;
-      return `<li><button type="button" class="urg-item" data-idx="${idx}"><strong>${dLabel}</strong> <span class="urg-cat">${grp.icon}</span> ${escape(poi.title.slice(0, 40))} <span class="urg-kind">${refKind}</span></button></li>`;
+      return `<li><button type="button" class="urg-item" data-idx="${idx}"><strong>${dLabel}</strong> <span class="urg-cat">${iconLabeled(grp.icon, grp.short)}</span> ${escape(poi.title.slice(0, 40))} <span class="urg-kind">${refKind}</span></button></li>`;
     };
     // 줄 순서: 실제 마감 → 오늘 발매 → 시작일 기준. booking_opens_at 은 시작일에서 거꾸로 잡은 추정치가
     // 많아서, 추정 발매 줄이 진짜 마감 줄 위에 오지 않게 한다. 상한은 그대로 (상위 5 + 발매 최대 3).
@@ -2164,12 +2760,19 @@ function renderTodayHighlights(target) {
     const deadlineHTML = top.filter(r => r.refKind === "마감").map(itemHTML).join("");
     const startHTML = top.filter(r => r.refKind !== "마감").map(itemHTML).join("");
     const opensHTML = opensToday.slice(0, 3).map(p =>
-      `<li class="urg-opens"><button type="button" class="urg-item" data-idx="${combined.indexOf(p)}"><strong>🆕 오늘 발매</strong> ${escape(p.title.slice(0, 40))}</button></li>`
+      `<li class="urg-opens"><button type="button" class="urg-item" data-idx="${combined.indexOf(p)}"><strong>${icon("ph-sparkle")} 오늘 발매</strong> ${escape(p.title.slice(0, 40))}</button></li>`
     ).join("");
+    // 5건 밖의 나머지는 D-7 풀(reservationsUrgent) → D-30 풀(reservations)의 부분집합이라 아래 '사전 예약' 섹션에 전부 있다.
+    // 그 섹션으로 이동하는 버튼(클릭 연결은 아래, 바로가기 칩과 같은 scrollIntoView). 섹션이 없으면 버튼도 없다.
+    // The rest (D-7 pool ⊂ D-30 pool) all live in the reservation section → a button that scrolls there.
+    const moreUrgent = urgentList.length - 5;
+    const urgMoreHTML = moreUrgent > 0 && reservations.length
+      ? `<button type="button" class="urg-more"><span>+${moreUrgent}건 더 — '사전 예약'에서 모두 보기</span>${icon("ph-caret-right")}</button>`
+      : "";
     urgentAlertHTML = `<div class="urgent-alert">
-      <div class="urg-title">🚨 이번주 마감·발매 ${urgentList.length + opensToday.length}건</div>
+      <div class="urg-title">${icon("ph-siren")}<span>이번주 마감·발매 ${urgentList.length + opensToday.length}건</span></div>
       <ul class="urg-list">${deadlineHTML}${opensHTML}${startHTML}</ul>
-      ${urgentList.length > 5 ? `<div class="urg-more">+${urgentList.length - 5}건 더 — ④번 카드에서 전체 보기</div>` : ""}
+      ${urgMoreHTML}
     </div>`;
   }
 
@@ -2180,16 +2783,16 @@ function renderTodayHighlights(target) {
   // ② Hero Top 3
   let heroHTML;
   if (hero.length) {
-    heroHTML = `<div class="highlight-section hl-hero-section" data-nav="⭐ 추천">
-      <div class="hs-title">⭐ ${isToday ? "오늘의" : "이 날의"} 추천 Top ${hero.length}</div>
+    heroHTML = `<div class="highlight-section hl-hero-section" data-nav="추천" data-nav-icon="ph-star">
+      <div class="hs-title">${icon("ph-star")}<span>${isToday ? "오늘의" : "이 날의"} 추천 Top ${hero.length}</span></div>
       <div class="hero-grid">
         ${hero.map((p, i) => heroCardHTML(p, i, target)).join("")}
       </div>
     </div>`;
   } else {
     heroHTML = `<div class="highlight-section">
-      <div class="hs-title">🎪 이 날짜 주목할 행사 없음</div>
-      <div class="hs-note">📅 다른 날을 선택하거나 달력에서 다가오는 날짜를 눌러보세요.</div>
+      <div class="hs-title">${icon("ph-confetti")}<span>이 날짜 주목할 행사 없음</span></div>
+      <div class="hs-note">${icon("ph-calendar-blank")} 다른 날을 선택하거나 달력에서 다가오는 날짜를 눌러보세요.</div>
     </div>`;
   }
 
@@ -2198,9 +2801,9 @@ function renderTodayHighlights(target) {
   const _foodPoolSize = (window.__data?.places?.places || [])
     .filter(p => (p.category === "food" || p.category === "cafe") && (p.popularity_score || 0) > 0).length;
   const popularFoodHTML = popularFood.length >= 3
-    ? `<div class="highlight-section popular-section" data-nav="🔥 맛집">
-        <div class="hs-title">🔥 오늘의 인기 맛집·카페 ${popularFood.length}곳</div>
-        <div class="hs-note">🔄 매일 새로 추천 · 부산 전역 ${_foodPoolSize}곳 중 · 네이버 블로그 언급 수 + 평점 기반</div>
+    ? `<div class="highlight-section popular-section" data-nav="맛집" data-nav-icon="ph-fire">
+        <div class="hs-title">${icon("ph-fire")}<span>오늘의 인기 맛집·카페 ${popularFood.length}곳</span></div>
+        <div class="hs-note">${icon("ph-arrows-clockwise")} 매일 새로 추천 · 부산 전역 ${_foodPoolSize}곳 중 · 네이버 블로그 언급 수 + 평점 기반</div>
         <div class="popular-grid">${popularFood.map((p, i) => _popularItemHTML(p, i, "food")).join("")}</div>
       </div>`
     : "";
@@ -2208,8 +2811,8 @@ function renderTodayHighlights(target) {
   // ④ 🎭 이번주 공연/전시 TOP 10
   const popularEvents = _popularEventsPool(target, 10);
   const popularEventsHTML = popularEvents.length >= 2
-    ? `<div class="highlight-section popular-section popular-events" data-nav="🎭 공연·전시">
-        <div class="hs-title">🎭 이번주 공연·전시 TOP ${popularEvents.length}</div>
+    ? `<div class="highlight-section popular-section popular-events" data-nav="공연·전시" data-nav-icon="ph-mask-happy">
+        <div class="hs-title">${icon("ph-mask-happy")}<span>이번주 공연·전시 TOP ${popularEvents.length}</span></div>
         <div class="hs-note">부산 메이저 venue 중심 · ${popularEvents.some(e => parseDate(e.start) && parseDate(e.start) >= new Date(target.getFullYear(), target.getMonth(), target.getDate() + 7)) ? "다가오는 3개월 포함" : "이번주 진행 중"}</div>
         <div class="popular-grid">${popularEvents.map((p, i) => _popularItemHTML(p, i, "event")).join("")}</div>
       </div>`
@@ -2224,10 +2827,10 @@ function renderTodayHighlights(target) {
     const extra = newItems.slice(initial);
     const extraHTML = extra.length
       ? `<div class="new-extra" hidden>${extra.map((p, i) => _newItemHTML(p, i + initial)).join("")}</div>
-         <button class="new-more" type="button">+${extra.length}건 더 보기</button>`
+         ${moreBtnHTML("new-more", "new", `+${extra.length}건 더 보기`)}`
       : "";
-    newHTML = `<div class="highlight-section new-section" data-nav="🆕 신규">
-      <div class="hs-title">🆕 새로 추가된 곳 ${newItems.length}건 — 공연·전시·식당·카페</div>
+    newHTML = `<div class="highlight-section new-section" data-nav="신규" data-nav-icon="ph-sparkle">
+      <div class="hs-title">${icon("ph-sparkle")}<span>새로 추가된 곳 ${newItems.length}건 — 공연·전시·식당·카페</span></div>
       <div class="hs-note">최근 2주 신규 등록 행사 + 네이버 동네 신상 (카테고리별 라운드로빈 다양화)</div>
       <div class="new-grid">${head.map((p, i) => _newItemHTML(p, i)).join("")}</div>
       ${extraHTML}
@@ -2248,14 +2851,14 @@ function renderTodayHighlights(target) {
       const grp = _bookingCategoryGroup(items[0].poi);
       const expanded = key !== "performance"; // 공연은 기본 접힘 (사용자 결정: 축제 위주)
       return `<details class="reservation-group" ${expanded ? "open" : ""}>
-        <summary>${grp.label} · ${items.length}건</summary>
+        <summary>${icon(grp.icon)} ${grp.label} · ${items.length}건</summary>
         <div class="chip-list">${items.map(({ poi, idx, daysTo }) =>
           reservationChipHTML(poi, idx, daysTo)
         ).join("")}</div>
       </details>`;
     }).join("");
-    reservationHTML = `<div class="highlight-section reservation-section" data-nav="🗓 예약">
-      <div class="hs-title">🗓 사전 예약 권장 · D-30 이내 ${reservations.length}건</div>
+    reservationHTML = `<div class="highlight-section reservation-section" data-nav="예약" data-nav-icon="ph-calendar-check">
+      <div class="hs-title">${icon("ph-calendar-check")}<span>사전 예약 권장 · D-30 이내 ${reservations.length}건</span></div>
       <div class="hs-note">축제 우선 표시. 공연은 접힌 상태 (인터파크 등 자체 알림 권장).</div>
       ${groupHTML}
     </div>`;
@@ -2269,8 +2872,8 @@ function renderTodayHighlights(target) {
     ).join("");
     const blooms = (season.blooms || []).map(b => `<li class="season-item" role="button" tabindex="0" data-kind="꽃·봄빛" data-label="${escape(b)}">${escape(b)}</li>`).join("");
     const scenes = (season.scenes || []).map(s => `<li class="season-item" role="button" tabindex="0" data-kind="풍경" data-label="${escape(s)}">${escape(s)}</li>`).join("");
-    seasonHTML = `<div class="highlight-section" data-nav="🍽 제철">
-      <div class="hs-title">🍽 ${target.getMonth() + 1}월 부산 제철</div>
+    seasonHTML = `<div class="highlight-section season-section" data-nav="제철" data-nav-icon="ph-fork-knife">
+      <div class="hs-title">${icon("ph-fork-knife")}<span>${target.getMonth() + 1}월 부산 제철</span></div>
       ${foods ? `<ul class="sm-list"><li class="sm-sub">음식</li>${foods}</ul>` : ""}
       ${blooms ? `<ul class="sm-list"><li class="sm-sub">꽃·봄빛</li>${blooms}</ul>` : ""}
       ${scenes ? `<ul class="sm-list"><li class="sm-sub">계절 풍경</li>${scenes}</ul>` : ""}
@@ -2293,11 +2896,11 @@ function renderTodayHighlights(target) {
     const extra = nearbyItems.slice(initial);
     const extraHTML = extra.length
       ? `<div class="nearby-extra" hidden>${extra.map((p, i) => _nearbyItemHTML(p, i + initial)).join("")}</div>
-         <button class="nearby-more" type="button">+${extra.length}건 더 보기</button>`
+         ${moreBtnHTML("nearby-more", "nearby", `+${extra.length}건 더 보기`)}`
       : "";
-    nearbyFestivalHTML = `<div class="highlight-section popular-section nearby-section" data-nav="🎡 근교">
-      <div class="hs-title">🎡 부산 근교 축제 · 경남·울산·경주 ${nearbyCountLabel}</div>
-      <div class="hs-note">📍 당일치기 여행 · 한국관광공사${nearbyEstCount ? ` · <span class="nearby-est">예상</span>은 작년 일정 기준 추정 — 가기 전 공식 공지 확인` : ""}</div>
+    nearbyFestivalHTML = `<div class="highlight-section popular-section nearby-section" data-nav="근교" data-nav-icon="ph-pinwheel">
+      <div class="hs-title">${icon("ph-pinwheel")}<span>부산 근교 축제 · 경남·울산·경주 ${nearbyCountLabel}</span></div>
+      <div class="hs-note">${icon("ph-map-pin")} 당일치기 여행 · 한국관광공사${nearbyEstCount ? ` · <span class="nearby-est">예상</span>은 작년 일정 기준 추정 — 가기 전 공식 공지 확인` : ""}</div>
       <div class="popular-grid">${head.map((p, i) => _nearbyItemHTML(p, i)).join("")}</div>
       ${extraHTML}
     </div>`;
@@ -2317,7 +2920,7 @@ function renderTodayHighlights(target) {
     const extra = hi.slice(initial);
     const moreHTML = extra.length
       ? `<div class="mishik-extra" hidden>${extra.map(x => _mishikItemHTML(x.p, x.i)).join("")}</div>
-         <button class="mishik-more" type="button">+${extra.length}곳 더 보기</button>`
+         ${moreBtnHTML("mishik-more", "mishik", `+${extra.length}곳 더 보기`)}`
       : "";
     // 전체 목록: 구별 그룹 (열화 없이 확장 토글)
     const GU_ORDER = ["중구", "서구", "동구", "영도구", "부산진구", "동래구", "남구", "북구", "해운대구", "사하구", "금정구", "강서구", "연제구", "수영구", "사상구", "기장군"];
@@ -2329,12 +2932,12 @@ function renderTodayHighlights(target) {
         <div class="mishik-gu-head">${escape(g)} <span>${byGu[g].length}곳</span></div>
         <div class="popular-grid">${byGu[g].map(x => _mishikItemHTML(x.p, x.i)).join("")}</div>
       </div>`).join("");
-    mishikGuideHTML = `<div class="highlight-section popular-section mishik-section" data-nav="🍜 미식">
-      <div class="hs-title">🍜 부산 미식 가이드 · 부산의 맛 ${mishikAll.length}곳</div>
-      <div class="hs-note">📖 부산시 공식 '2026 부산의 맛'(146곳)·미쉐린 2026 선정 — 7/9부터 무료 배포 · <a href="${guideUrl}" target="_blank" rel="noopener">비짓부산 원본 →</a></div>
+    mishikGuideHTML = `<div class="highlight-section popular-section mishik-section" data-nav="미식" data-nav-icon="ph-bowl-food">
+      <div class="hs-title">${icon("ph-bowl-food")}<span>부산 미식 가이드 · 부산의 맛 ${mishikAll.length}곳</span></div>
+      <div class="hs-note">${icon("ph-book-open")} 부산시 공식 '2026 부산의 맛'(146곳)·미쉐린 2026 선정 — 7/9부터 무료 배포 · <a href="${guideUrl}" target="_blank" rel="noopener">비짓부산 원본 →</a></div>
       <div class="popular-grid">${head.map(x => _mishikItemHTML(x.p, x.i)).join("")}</div>
       ${moreHTML}
-      <button class="mishik-all-toggle" type="button">🗺 전체 ${mishikAll.length}곳 구별로 보기</button>
+      <button class="mishik-all-toggle more-btn" type="button" data-more-key="mishik-all" aria-expanded="false">${mishikAllToggleInner(false, mishikAll.length)}</button>
       <div class="mishik-all" hidden>${fullHTML}</div>
     </div>`;
   }
@@ -2349,10 +2952,10 @@ function renderTodayHighlights(target) {
     const extra = tail.slice(initial);
     const extraHTML = extra.length
       ? `<div class="chip-extra" hidden>${extra.map((p, i) => chipHTML(p, i + initial + tailOffset, target)).join("")}</div>
-         <button class="chip-more" type="button">+${extra.length}건 더 보기</button>`
+         ${moreBtnHTML("chip-more", "today-tail", `+${extra.length}건 더 보기`)}`
       : "";
-    tailHTML = `<div class="highlight-section">
-      <div class="hs-title">📋 그 외 행사 ${tail.length}건</div>
+    tailHTML = `<div class="highlight-section tail-section">
+      <div class="hs-title">${icon("ph-list-bullets")}<span>그 외 행사 ${tail.length}건</span></div>
       <div class="chip-list">${firstBatch.map((p, i) => chipHTML(p, i + tailOffset, target)).join("")}</div>
       ${extraHTML}
     </div>`;
@@ -2362,15 +2965,17 @@ function renderTodayHighlights(target) {
   const storyHero = renderNarrativeHero();
 
   // 마감 알림은 주말 계획에 바로 영향 → 추천 Top 바로 아래. 섹션 바로가기 줄은 상단 요약 밑에 붙는다(sticky).
+  // 페이지 제목(topBar)이 맨 위, AI 추천은 바로가기 줄 다음 첫 내용 — 제목보다 위에 그려지지 않게.
+  // Page title first; the AI pick is the first content after the section nav (never above the title).
   const navSlot = `<nav class="today-nav" aria-label="섹션 바로가기"></nav>`;
-  $list.innerHTML = aiPickHTML + topBar + navSlot + heroHTML + urgentAlertHTML + popularFoodHTML + popularEventsHTML + newHTML + reservationHTML + seasonHTML + nearbyFestivalHTML + mishikGuideHTML + tailHTML + storyHero;
+  $list.innerHTML = topBar + navSlot + aiPickHTML + heroHTML + urgentAlertHTML + popularFoodHTML + popularEventsHTML + newHTML + reservationHTML + seasonHTML + nearbyFestivalHTML + mishikGuideHTML + tailHTML + storyHero;
 
   // 섹션 바로가기 — 실제로 렌더된 섹션만 칩으로 (데이터 없어 숨은 섹션은 자동 제외)
   const $nav = $list.querySelector(".today-nav");
   const navSections = [...$list.querySelectorAll("[data-nav]")];
   if ($nav && navSections.length >= 3) {
     $nav.innerHTML = navSections.map((s, i) =>
-      `<button type="button" class="today-nav-chip" data-nav-i="${i}">${escape(s.dataset.nav)}</button>`).join("");
+      `<button type="button" class="today-nav-chip" data-nav-i="${i}">${s.dataset.navIcon ? icon(s.dataset.navIcon) : ""}${escape(s.dataset.nav)}</button>`).join("");
     $nav.querySelectorAll(".today-nav-chip").forEach(btn => {
       btn.addEventListener("click", () => {
         navSections[Number(btn.dataset.navI)]?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -2378,6 +2983,17 @@ function renderTodayHighlights(target) {
     });
   } else if ($nav) {
     $nav.remove();
+  }
+
+  // 이번주 마감 상자의 '+N건 더' → '사전 예약' 섹션으로 이동(바로가기 칩과 같은 스크롤) + 접힌 묶음(공연 등)을 펼쳐 전부 보이게
+  // "+N more" in the weekly box → scroll to the reservation section (same as the nav chips) and open its collapsed groups.
+  const urgMore = $list.querySelector(".urg-more");
+  const resSection = $list.querySelector(".reservation-section");
+  if (urgMore && resSection) {
+    urgMore.addEventListener("click", () => {
+      resSection.querySelectorAll("details").forEach(d => { d.open = true; });
+      resSection.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
   }
 
   // 🔥/🎭 인기 카드 클릭 → showDetail
@@ -2440,9 +3056,8 @@ function renderTodayHighlights(target) {
       if (!full) return;
       const open = !full.hidden;
       full.hidden = open;
-      mishikAllToggle.textContent = open
-        ? `🗺 전체 ${(window.__mishik || []).length}곳 구별로 보기`
-        : "▲ 접기";
+      mishikAllToggle.innerHTML = mishikAllToggleInner(!open, (window.__mishik || []).length);
+      mishikAllToggle.setAttribute("aria-expanded", String(!open));
     });
   }
 
@@ -2508,7 +3123,7 @@ function _dBadge(p, target) {
 function heroCardHTML(p, idx, target) {
   const img = p.image;
   const tags = (p.hero_tags || []).slice(0, 2);
-  const familyTag = _isFamilyEvent(p) ? `<span class="hc-tag hc-tag-family">👨‍👩‍👧 가족</span>` : "";
+  const familyTag = _isFamilyEvent(p) ? `<span class="hc-tag hc-tag-family">${icon("ph-users-three")} 가족</span>` : "";
   const tagHTML = tags.length || familyTag
     ? `<div class="hc-tags">${familyTag}${tags.map(t => `<span class="hc-tag">${escape(t)}</span>`).join("")}</div>`
     : "";
@@ -2535,11 +3150,25 @@ function heroCardHTML(p, idx, target) {
   </button>`;
 }
 
+// 진행 중 행사의 남은 날(종료일 − 기준일, 0 = 오늘 종료). 진행 중이 아니거나 날짜가 없으면 null.
+// Days left for an ongoing event (0 = ends today); null when not ongoing or undated.
+function _activeDaysLeft(p, target) {
+  if (p._k !== "active") return null;
+  const start = parseDate(p.start);
+  const end = parseDate(p.end) || start;
+  if (!end) return null;
+  const t = new Date(target.getFullYear(), target.getMonth(), target.getDate());
+  return Math.max(0, Math.round((end - t) / 86400000));
+}
+
 function chipHTML(p, idx, target) {
   const dBadge = _dBadge(p, target);
   const activeClass = p._k === "active" ? " is-active" : "";
+  // 진행 중인데 남은 날 0~3(오늘 종료·D-1~D-3) → 마감 임박 배지(danger 톤, 명세 3.3)
+  const left = _activeDaysLeft(p, target);
+  const endingClass = left !== null && left <= 3 ? " chip-d--ending" : "";
   return `<button class="chip${activeClass}" data-idx="${idx}">
-    ${dBadge ? `<span class="chip-d">${escape(dBadge)}</span>` : ""}
+    ${dBadge ? `<span class="chip-d${endingClass}">${escape(dBadge)}</span>` : ""}
     <span class="chip-title">${escape(p.title || "(제목 없음)")}</span>
   </button>`;
 }
@@ -2569,17 +3198,15 @@ function renderDateBadge(target, active, upcoming) {
       f = nearestForecast(nx, ny, target);
     }
   }
-  const parts = [`<span class="db-date">📅 ${escape(label)}</span>`];
+  const parts = [`<span class="db-date">${icon("ph-calendar-blank")} ${escape(label)}</span>`];
   if (f) {
+    // 날씨 아이콘은 글자 없이 뜻을 전하므로 role=img + aria-label (강수가 있으면 강수, 없으면 하늘 상태 1개)
     const wxBits = [];
-    const skyEmo = (SKY_TXT[f.sky] || "").split(" ")[0];
-    const ptyEmo = (PTY_TXT[f.pty] || "").split(" ")[0];
-    if (skyEmo) wxBits.push(skyEmo);
-    if (ptyEmo) wxBits.push(ptyEmo);
+    const w = weatherIcon(f);
+    if (w) wxBits.push(iconLabeled(w.icon, w.label));
     if (f.tmp !== undefined && f.tmp !== null) wxBits.push(`${Math.round(f.tmp)}°`);
-    if (f.pop !== undefined && f.pop !== null && f.pop > 0) wxBits.push(`💧${f.pop}%`);
-    const wx = wxBits.join(" ");
-    if (wx) parts.push(`<span class="db-sep">·</span><span class="db-weather">${escape(wx)}</span>`);
+    if (f.pop !== undefined && f.pop !== null && f.pop > 0) wxBits.push(`${iconLabeled("ph-drop", "강수확률")}${f.pop}%`);
+    if (wxBits.length) parts.push(`<span class="db-sep">·</span><span class="db-weather">${wxBits.join(" ")}</span>`);
   }
   const month = String(target.getMonth() + 1).padStart(2, "0");
   const season = (window.__seasonal?.months || {})[month];
@@ -2592,8 +3219,8 @@ function renderDateBadge(target, active, upcoming) {
   if (activeN) bits.push(`진행중 ${activeN}`);
   if (upcomingN) bits.push(`임박 ${upcomingN}`);
   if (!bits.length) bits.push("행사 0");
-  const eventsStr = `🎪 ${bits.join(" · ")}`;
-  const seasonStr = seasonCount ? ` · 🍽 제철 ${seasonCount}가지` : "";
+  const eventsStr = `${icon("ph-confetti")} ${bits.join(" · ")}`;
+  const seasonStr = seasonCount ? ` · ${icon("ph-fork-knife")} 제철 ${seasonCount}가지` : "";
   parts.push(`<span class="db-sep">·</span><span class="db-stats">${eventsStr}${seasonStr}</span>`);
 
   $badge.innerHTML = parts.join("");
@@ -2607,7 +3234,8 @@ function openCustomDatePicker(chipBtn) {
   input.min = t.toISOString().slice(0, 10);
   const max = new Date(t); max.setDate(t.getDate() + 10);
   input.max = max.toISOString().slice(0, 10);
-  input.style.cssText = "position:fixed;top:60px;left:50%;transform:translateX(-50%);z-index:99;padding:10px;font-size:16px;border-radius:8px;border:1px solid #ccc";
+  input.className = "date-picker-input";   // 위치·모양은 style.css (.date-picker-input)
+  input.setAttribute("aria-label", "날짜 선택");
   document.body.appendChild(input);
   input.focus();
   if (typeof input.showPicker === "function") input.showPicker();
@@ -2615,48 +3243,172 @@ function openCustomDatePicker(chipBtn) {
     if (!input.value) return;
     const [y, m, d] = input.value.split("-").map(Number);
     const target = new Date(y, m - 1, d);
-    document.querySelectorAll(".chip").forEach(b => b.classList.remove("active"));
-    chipBtn.classList.add("active");
-    chipBtn.textContent = `📅 ${input.value.slice(5)}`;
-    applyDateFilter(target);
-    refreshWeatherBadges(target);
+    const label = input.value.slice(5);
     input.remove();
+    _runAfterDetailClosed(() => {   // 상세가 열려 있으면 먼저 닫고 날짜를 바꾼다
+      setActiveDateChip(chipBtn);
+      chipBtn.innerHTML = `${icon("ph-calendar-blank")} ${escape(label)}`;
+      applyDateFilter(target);
+      refreshWeatherBadges(target);
+    });
   });
   input.addEventListener("blur", () => setTimeout(() => input.remove(), 200));
 }
 
+// ───────── 지도 탭 시트 — 손가락을 따라오는 드래그 + --sheet-visible (모바일 <900px) ─────────
+// 상태 클래스 sheet-full / sheet-half / sheet-peek 이 단일 진실원(다른 코드는 classList 로 바꾼다).
+// 드래그 중에만 인라인 transform, 놓으면 지우고 클래스만 바꾼다 → 이동 애니메이션은 CSS transition.
+// Map-tab sheet: finger-following drag; classes stay the source of truth, inline transform only while dragging.
+const _SHEET_STATES = ["sheet-full", "sheet-half", "sheet-peek"];   // 위 → 아래 (translateY 작은 순)
+let _desktopMql = null;
+let _svRaf = 0, _svUntil = 0;
+function _isDesktop() {
+  if (!_desktopMql && typeof window.matchMedia === "function") _desktopMql = window.matchMedia("(min-width: 900px)");
+  return !!_desktopMql?.matches;
+}
+function _setSheetState(sheet, cls) {
+  for (const c of _SHEET_STATES) if (c !== cls) sheet.classList.remove(c);
+  sheet.classList.add(cls);
+}
+
+// --sheet-visible = 화면 아래 끝 ~ 시트 윗변 거리(px) — CSS 가 FAB 를 그 위 12px 에 띄운다.
+// 지도 탭에서 그 값이 화면 55% 를 넘으면 body.sheet-tall (CSS 가 FAB 숨김). 데스크톱은 0px · sheet-tall 없음.
+// --sheet-visible: viewport bottom → sheet top (px). body.sheet-tall when > 55% on the map tab. Desktop: 0, never tall.
+function _writeSheetVisible() {
+  const sheet = document.getElementById("sheet");
+  if (!sheet) return;
+  const root = document.documentElement;
+  const b = document.body;
+  if (_isDesktop()) {
+    root.style.setProperty("--sheet-visible", "0px");
+    b.classList.remove("sheet-tall");
+    return;
+  }
+  const vh = window.innerHeight;
+  const vis = Math.max(0, Math.round(vh - sheet.getBoundingClientRect().top));
+  root.style.setProperty("--sheet-visible", `${vis}px`);
+  b.classList.toggle("sheet-tall", b.dataset.view === "map" && vis > vh * 0.55);
+}
+// ms 동안 매 프레임 갱신 (상태 클래스가 바뀐 뒤 CSS transition 이 도는 동안 FAB 가 따라오게)
+function _followSheetVisible(ms = 450) {
+  _svUntil = Math.max(_svUntil, performance.now() + ms);
+  if (_svRaf) return;
+  const tick = () => {
+    _svRaf = 0;
+    _writeSheetVisible();
+    if (performance.now() < _svUntil) _svRaf = requestAnimationFrame(tick);
+  };
+  _svRaf = requestAnimationFrame(tick);
+}
+function observeSheetVisible() {
+  const sheet = document.getElementById("sheet");
+  if (!sheet) return;
+  if (typeof MutationObserver === "function") {
+    new MutationObserver(() => _followSheetVisible()).observe(sheet, { attributes: true, attributeFilter: ["class"] });
+    new MutationObserver(() => _followSheetVisible()).observe(document.body, { attributes: true, attributeFilter: ["data-view"] });
+  }
+  sheet.addEventListener("transitionend", e => { if (e.target === sheet) _writeSheetVisible(); });
+  window.addEventListener("resize", () => _followSheetVisible(150));
+  // 시트 높이 자체가 바뀌는 경우(상단바 높이 --topbar-h 변화 등)
+  if (typeof ResizeObserver === "function") new ResizeObserver(() => _writeSheetVisible()).observe(sheet);
+  _isDesktop();
+  _desktopMql?.addEventListener?.("change", _writeSheetVisible);
+  _writeSheetVisible();
+}
+
+// 핸들·머리글 빈 곳에서 끌기(버튼·링크·입력·필터 칩 위는 무시). 6px 넘게 움직여야 드래그 시작.
+// 놓을 때 최근 ~80ms 속도가 0.5px/ms 넘으면 그 방향 다음 단계, 아니면 가장 가까운 단계(full 0 · half 50% · peek 높이−--sheet-peek-h).
+// 핸들을 톡 누르면 peek → half → full → peek. pointercancel·lostpointercapture(손가락이 화면 밖) 도 놓은 것으로 처리.
 function enableSheetDrag() {
   const sheet = document.getElementById("sheet");
-  const handle = document.querySelector(".sheet-handle");
-  let startY = 0, startClass = "";
-  const snaps = ["sheet-peek", "sheet-half", "sheet-full"];
+  const handle = sheet?.querySelector(".sheet-handle");
+  const header = sheet?.querySelector(".sheet-header");
+  if (!sheet || !handle) return;
+  // 세로 제스처를 브라우저 스크롤·당겨서 새로고침이 가져가지 않게 (머리글의 가로 칩 스크롤은 유지)
+  handle.style.touchAction = "none";
+  if (header) header.style.touchAction = "pan-x";
+  const SKIP = "button, a, input, select, textarea, label, summary, [role='button'], .filter-row";
+  let drag = null;
 
-  function onStart(e) {
-    startY = (e.touches?.[0]?.clientY ?? e.clientY);
-    startClass = snaps.find(c => sheet.classList.contains(c)) || "sheet-peek";
-    document.addEventListener("pointermove", onMove, { passive: false });
-    document.addEventListener("pointerup", onEnd, { once: true });
-    e.preventDefault();
+  const canDrag = () => !_isDesktop() && document.body.dataset.view === "map";
+  const snapOffsets = () => {
+    const h = sheet.offsetHeight;
+    let peekH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--sheet-peek-h")) || 0;
+    if (!peekH && header) peekH = header.getBoundingClientRect().bottom - sheet.getBoundingClientRect().top;
+    const peek = Math.max(0, Math.round(h - peekH));
+    return { "sheet-full": 0, "sheet-half": Math.min(peek, Math.round(h * 0.5)), "sheet-peek": peek };
+  };
+  const currentOffset = () => {
+    const t = getComputedStyle(sheet).transform;
+    if (!t || t === "none") return 0;
+    try { return new DOMMatrixReadOnly(t).m42; } catch { return 0; }
+  };
+
+  function onDown(e) {
+    if (drag || !canDrag()) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (e.target.closest?.(SKIP)) return;
+    drag = { id: e.pointerId, el: e.currentTarget, y0: e.clientY, base: 0, y: 0, offs: null, moved: false,
+             samples: [{ t: e.timeStamp, y: e.clientY }] };
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* 캡처 불가 — 이동은 그대로 처리 */ }
+    if (e.pointerType === "mouse") e.preventDefault();   // 마우스로 끌 때 글자 선택 방지
   }
   function onMove(e) {
-    const y = (e.touches?.[0]?.clientY ?? e.clientY);
-    const dy = y - startY;
-    const currentIdx = snaps.indexOf(startClass);
-    let targetIdx = currentIdx;
-    if (dy < -40) targetIdx = Math.min(snaps.length - 1, currentIdx + 1);
-    else if (dy > 40) targetIdx = Math.max(0, currentIdx - 1);
-    const nextClass = snaps[targetIdx];
-    if (!sheet.classList.contains(nextClass)) {
-      snaps.forEach(c => sheet.classList.remove(c));
-      sheet.classList.add(nextClass);
+    if (!drag || e.pointerId !== drag.id) return;
+    const dy = e.clientY - drag.y0;
+    if (!drag.moved) {
+      if (Math.abs(dy) < 6) return;
+      drag.moved = true;
+      drag.offs = snapOffsets();
+      drag.base = currentOffset();   // transition 도중이면 그 위치에서 잡는다
+      sheet.style.transition = "none";
     }
+    drag.y = Math.min(drag.offs["sheet-peek"], Math.max(0, drag.base + dy));
+    sheet.style.transform = `translate3d(0, ${drag.y}px, 0)`;
+    drag.samples.push({ t: e.timeStamp, y: e.clientY });
+    while (drag.samples.length > 2 && e.timeStamp - drag.samples[0].t > 120) drag.samples.shift();
+    _followSheetVisible(0);
   }
-  function onEnd() {
-    document.removeEventListener("pointermove", onMove);
+  function onEnd(e, cancelled) {
+    if (!drag || e.pointerId !== drag.id) return;
+    const d = drag;
+    drag = null;
+    try { if (d.el.hasPointerCapture?.(d.id)) d.el.releasePointerCapture(d.id); } catch { /* 이미 풀림 */ }
+    if (!d.moved) {
+      if (!cancelled && d.el === handle && canDrag()) {
+        const cur = _SHEET_STATES.find(c => sheet.classList.contains(c)) || "sheet-peek";
+        _setSheetState(sheet, cur === "sheet-peek" ? "sheet-half" : cur === "sheet-half" ? "sheet-full" : "sheet-peek");
+      }
+      return;
+    }
+    if (!cancelled) d.samples.push({ t: e.timeStamp, y: e.clientY });
+    // 최근 ~80ms 속도 (px/ms, + = 아래로)
+    const last = d.samples[d.samples.length - 1];
+    const first = d.samples.find(s => last.t - s.t <= 80) || last;
+    const dt = last.t - first.t;
+    const v = !cancelled && dt > 0 ? (last.y - first.y) / dt : 0;
+    const offs = d.offs;
+    let target;
+    if (Math.abs(v) > 0.5) {
+      target = v > 0
+        ? (_SHEET_STATES.find(c => offs[c] > d.y + 1) || "sheet-peek")
+        : ([..._SHEET_STATES].reverse().find(c => offs[c] < d.y - 1) || "sheet-full");
+    } else {
+      target = _SHEET_STATES.reduce((a, c) => (Math.abs(offs[c] - d.y) < Math.abs(offs[a] - d.y) ? c : a), "sheet-full");
+    }
+    // 인라인 스타일을 지우고 클래스만 → CSS transition 이 지금 위치에서 목표 단계로 이어 준다
+    sheet.style.transform = "";
+    sheet.style.transition = "";
+    _setSheetState(sheet, target);
+    _followSheetVisible();
   }
-
-  handle.addEventListener("pointerdown", onStart);
-  handle.style.cursor = "grab";
+  for (const el of [handle, header].filter(Boolean)) {
+    el.addEventListener("pointerdown", onDown);
+    el.addEventListener("pointermove", onMove);
+    el.addEventListener("pointerup", e => onEnd(e, false));
+    el.addEventListener("pointercancel", e => onEnd(e, true));
+    el.addEventListener("lostpointercapture", e => onEnd(e, true));
+  }
 }
 
 function resolvePreset(preset) {
@@ -2695,18 +3447,15 @@ function escape(s) {
 
 // ───────── Phase 1: 빈 카테고리 필터 비활성 ─────────
 function lockEmptyFilters() {
-  document.querySelectorAll(".filter input[data-cat]").forEach(chk => {
-    const cat = chk.dataset.cat;
+  document.querySelectorAll(".filter-chip[data-cat]").forEach(btn => {
+    const cat = btn.dataset.cat;
     const arr = allMarkers[cat];
     const n = arr ? arr.length : 0;
     if (n === 0) {
-      const label = chk.closest(".filter");
-      if (label) {
-        label.classList.add("is-empty");
-        label.title = "데이터 준비 중";
-      }
-      chk.checked = false;
-      chk.disabled = true;
+      btn.classList.add("is-empty");
+      btn.title = "데이터 준비 중";
+      btn.setAttribute("aria-pressed", "false");
+      btn.disabled = true;
       if (clusterers[cat]) clusterers[cat].setMap(null);
     }
   });
@@ -2788,13 +3537,13 @@ function showIosInstallModal() {
   modal.innerHTML = `
     <div class="iim-backdrop"></div>
     <div class="iim-card">
-      <h3>📱 홈 화면에 추가하기</h3>
+      <h3>${icon("ph-device-mobile")} 홈 화면에 추가하기</h3>
       <ol>
-        <li>Safari 하단 <strong>공유 버튼 (□↑)</strong> 탭</li>
+        <li>Safari 하단 <strong>공유 버튼 (${icon("ph-export")})</strong> 탭</li>
         <li>목록에서 <strong>"홈 화면에 추가"</strong> 선택</li>
         <li><strong>"추가"</strong> 탭 — 끝!</li>
       </ol>
-      <p class="iim-hint">📌 Chrome 등 다른 브라우저는 Safari 로 열어야 설치 가능해요.</p>
+      <p class="iim-hint">${icon("ph-push-pin")} Chrome 등 다른 브라우저는 Safari 로 열어야 설치 가능해요.</p>
       <button class="iim-close" type="button">알겠어요</button>
     </div>
   `;
@@ -2810,13 +3559,13 @@ function showGenericInstallModal() {
   modal.innerHTML = `
     <div class="iim-backdrop"></div>
     <div class="iim-card">
-      <h3>📱 앱처럼 설치하기</h3>
+      <h3>${icon("ph-device-mobile")} 앱처럼 설치하기</h3>
       <ol>
-        <li>주소창 우측의 <strong>설치 아이콘</strong> 또는 메뉴 (⋮)</li>
+        <li>주소창 우측의 <strong>설치 아이콘</strong> 또는 메뉴 (${icon("ph-dots-three-vertical")})</li>
         <li><strong>"앱 설치"</strong> 또는 <strong>"홈 화면에 추가"</strong> 선택</li>
         <li>확인 — 별도 창/아이콘으로 사용 가능</li>
       </ol>
-      <p class="iim-hint">📌 안드로이드 Chrome 또는 데스크톱 Chrome/Edge 권장.</p>
+      <p class="iim-hint">${icon("ph-push-pin")} 안드로이드 Chrome 또는 데스크톱 Chrome/Edge 권장.</p>
       <button class="iim-close" type="button">알겠어요</button>
     </div>
   `;
@@ -2826,46 +3575,48 @@ function showGenericInstallModal() {
   modal.querySelector(".iim-backdrop").addEventListener("click", close);
 }
 
-setupInstallButton();
+// (setupInstallButton 은 파일 끝 init() 바로 앞에서 한 번만 부른다 — 두 번 부르면 클릭 핸들러가 2개 붙어 안내 창이 겹쳐 뜬다)
+// setupInstallButton runs once, just before init() at the end of the file (twice = two click handlers).
 
 // Step 2 Wave 2 — content detail view (read 탭에서 진입 또는 /content/{slug} deep link)
 async function showContentDetail(slugOrContent) {
   const slug = typeof slugOrContent === "string" ? slugOrContent : slugOrContent?.slug;
   if (!slug) return;
+  // 출처(push/pop/route)는 await 전에 잡아 둔다. 기다리는 사이 다른 상세가 열리거나 닫히면 이 결과는 버린다.
+  // Capture the open context before awaiting; drop the result if another detail opened/closed meanwhile.
+  const opts = { ..._detailCtx, key: `content:${slug}`, url: `/content/${slug}`, reopen: () => showContentDetail(slug) };
+  const token = ++_detail.seq;
   let detail;
   try {
     detail = await fetchJson(`./data/content/${slug}.json`);
   } catch {
-    $list.innerHTML = _detailHeader() + `<div class="card"><div class="card-meta">콘텐츠를 찾을 수 없습니다 — '${slug}'</div></div>`;
-    _bindDetailBack();
+    if (token !== _detail.seq) return;
+    openDetail(_detailHeader() + `<div class="card"><div class="card-meta">콘텐츠를 찾을 수 없습니다 — '${escape(slug)}'</div></div>`, opts);
     return;
   }
+  if (token !== _detail.seq) return;
   const aiPanel = detail.ai_assisted
-    ? `<div class="ai-disclosure-panel" role="note">🤖 <strong>AI 보조 작성</strong> — ${escape(detail.ai_disclosure || "AI 가 다중 출처를 합성해 작성")}. <a href="/ai-disclosure">정책</a></div>`
+    ? `<div class="ai-disclosure-panel" role="note">${icon("ph-robot")} <strong>AI 보조 작성</strong> — ${escape(detail.ai_disclosure || "AI 가 다중 출처를 합성해 작성")}. <a href="/ai-disclosure">정책</a></div>`
     : "";
   const tagsHTML = (detail.tags || []).map(t => `<span class="content-tag">${escape(t)}</span>`).join(" ");
   const date = (detail.published_at || "").slice(0, 10);
-  $list.innerHTML = _detailHeader() + `
+  openDetail(_detailHeader() + `
     <article class="content-detail">
       ${aiPanel}
       <h1 class="content-title">${escape(detail.title)}</h1>
-      <div class="content-meta">📅 ${escape(date)}${tagsHTML ? " · " + tagsHTML : ""}</div>
+      <div class="content-meta">${icon("ph-calendar-blank")} ${escape(date)}${tagsHTML ? " · " + tagsHTML : ""}</div>
       <div class="content-body">${detail.html || ""}</div>
-    </article>`;
-  _bindDetailBack();
-  const sheet = document.getElementById("sheet");
-  if (sheet?.classList.contains("sheet-peek")) sheet.classList.replace("sheet-peek", "sheet-half");
+    </article>`, opts);
 }
 
-// content card 클릭 → SPA navigation (default page reload 차단)
+// content card 클릭 → SPA navigation (default page reload 차단). history 기록은 openDetail 이
+// 공통 형식 {bt:"detail", key:"content:<slug>"} 로 남긴다. 새 탭으로 열기(⌘/Ctrl·가운데 버튼)는 막지 않는다.
 document.addEventListener("click", e => {
-  const a = e.target.closest("a[data-content-slug]");
-  if (!a) return;
+  const a = e.target.closest?.("a[data-content-slug]");
+  if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
   e.preventDefault();
   const slug = a.dataset.contentSlug;
-  if (location.pathname !== `/content/${slug}`) {
-    history.pushState({ content: slug }, "", `/content/${slug}`);
-  }
+  if (_detail.open && _detail.key === `content:${slug}`) return;
   showContentDetail(slug);
 });
 
@@ -2879,50 +3630,53 @@ const _AREA_TO_CENTER = {
   geumjeong: [35.243, 129.092], saha: [35.105, 128.974], buk: [35.197, 129.012], seo: [35.097, 129.024],
 };
 
-function routeFromPath() {
-  if (!window.__data) return;
+// ctx.origin: "route"(직접 링크·새로고침 — 엔트리를 늘리지 않고 replace) · "pop"(뒤로/앞으로 — history 그대로).
+// 상세를 열었으면 true. 상세 경로가 아니면(목록 "/" 등) 열린 상세를 닫는다 — /content/x 에서 뒤로가면 글이 닫힌다.
+// Returns true when a detail was opened; any non-detail path closes an open detail.
+function routeFromPath(ctx = { origin: "route" }) {
+  if (!window.__data) return false;
   const p = location.pathname;
 
   let m = p.match(/^\/poi\/(\d+)$/);
   if (m) {
-    const id = parseInt(m[1], 10);
-    const poi = (window.__data.places?.places || []).find(x => x.id === id);
-    if (poi && typeof showDetail === "function") showDetail(poi);
-    return;
+    if (_reopenDetail(`poi:${parseInt(m[1], 10)}`, ctx)) return true;
+    closeDetail();
+    return false;
   }
 
   m = p.match(/^\/festival\/(\d+)$/);
   if (m) {
-    const id = parseInt(m[1], 10);
-    const ev = (window.__data.allEventPoi || []).find(x => x.id === id);
-    if (ev && typeof showDetail === "function") showDetail(ev);
-    return;
+    if (_reopenDetail(`festival:${parseInt(m[1], 10)}`, ctx)) return true;
+    closeDetail();
+    return false;
   }
 
   m = p.match(/^\/area\/([a-z]+)$/);
   if (m) {
+    closeDetail();
     const center = _AREA_TO_CENTER[m[1]];
     if (center && window.__map && window.kakao?.maps) {
       window.__map.setCenter(new kakao.maps.LatLng(center[0], center[1]));
       window.__map.setLevel(5);
     }
-    return;
+    return false;
   }
 
   m = p.match(/^\/content\/([a-z0-9_-]+)$/);
-  if (m) {
-    showContentDetail(m[1]);
-    return;
-  }
+  if (m) return _reopenDetail(`content:${m[1]}`, ctx);
+
+  // 그 밖의 경로(목록) — 열린 상세 닫기
+  closeDetail();
+  return false;
 }
 
 setupInstallButton();
 
+// 스크롤 위치는 앱이 직접 기억·복원한다 (브라우저 자동 복원과 다투지 않게)
+if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+
+// init 안에서 날짜 → 뷰 → 렌더 → 펼침 → 스크롤 → 상세(URL 경로 포함) 순으로 복원하고 popstate 를 건다.
 init()
-  .then(() => {
-    routeFromPath();
-    window.addEventListener("popstate", routeFromPath);
-  })
   .catch(err => {
     console.error("[busan-travel] init failed:", err);
     const msg = err?.message || err?.toString() || "알 수 없는 에러 (DevTools Console 확인)";
