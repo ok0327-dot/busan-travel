@@ -1244,14 +1244,17 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  width: 100%;
+  /* 눌림 배경이 글자에 딱 붙지 않게 좌우 8px 넓힌 줄 / row bleeds 8px so the pressed fill has breathing room */
+  width: calc(100% + 16px);
+  margin-inline: -8px;
+  padding: 10px 8px;
+  border-radius: var(--r-sm);
   min-height: 44px;
   color: var(--text-2);
   font-size: var(--fs-body);
   line-height: 1.45;
   text-align: left;
 }
-.ai-pick-list .ai-row { padding: 10px 0; }
 .ai-row-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .ai-row-body strong { display: block; color: var(--text); font-weight: 600; }
 .ai-row-why { display: block; margin-top: 2px; color: var(--text-3); font-size: var(--fs-meta); }
@@ -1322,7 +1325,6 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   border-radius: 1px;
   background: var(--border);
 }
-.ai-stops .ai-row { padding: 10px 0; }
 .ai-course-note {
   padding: 2px 0 var(--sp-3);
   color: var(--text-3);
@@ -2543,6 +2545,12 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
 .urg-item:focus-visible { outline-offset: -2px; border-radius: var(--r-sm); }
 
 /* 눌림 피드백은 모션 허용 시에만 / press feedback only when motion is allowed */
+/* 눌림 배경색은 움직임이 아니므로 '동작 줄이기'에서도 보인다 / colour feedback is not motion */
+.popular-card:active,
+.ai-link:active,
+.chip:active,
+.urg-item:active,
+.season-item:active { background: var(--surface-2); }
 @media (prefers-reduced-motion: no-preference) {
   .hero-card:active,
   .new-card:active,
@@ -2554,10 +2562,6 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   .btn:active,
   .more-btn:active,
   .fab:active { transform: scale(0.98); }
-  .popular-card:active,
-  .chip:active,
-  .urg-item:active,
-  .season-item:active { background: var(--surface-2); }
   .freshness-dot.is-stale-error { animation: freshness-pulse 1.5s ease-in-out infinite; }
 }
 @keyframes freshness-pulse {
