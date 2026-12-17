@@ -2229,34 +2229,38 @@ function renderAiPickCard(target, events = [], targets = []) {
   const todayIso = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;
   const staleNote = ai.valid_for && ai.valid_for !== todayIso
     ? `<span class="ai-pick-stale">${icon("ph-clock")} ${escape(ai.valid_for.slice(5).replace("-", "/"))} 생성</span>` : "";
-  const linkFor = (title, inner) => {
+  // 한 줄 = 버튼 하나(사이트 안에 상세가 있으면) 또는 글자만. 화살표는 눌리는 줄에만 붙는다
+  const rowFor = (title, body) => {
     const hit = _resolveAiTitle(title, events);
-    if (!hit) return inner;
+    if (!hit) return `<div class="ai-row"><span class="ai-row-body">${body}</span></div>`;
     targets.push(hit);
-    return `<button type="button" class="ai-link" data-ai="${targets.length - 1}">${inner}</button>`;
+    return `<button type="button" class="ai-row ai-link" data-ai="${targets.length - 1}"><span class="ai-row-body">${body}</span>${icon("ph-caret-right")}</button>`;
   };
+  // 요약 끝의 "⚠ 사전예약: 행사명 D-N"(scripts/ai_summary.py 규칙)은 본문에서 떼어 따로 보여 준다
+  const [, summary, alertText] = seg.summary.match(/^([\s\S]*?)\s*(?:⚠\uFE0F?\s*(사전예약:[\s\S]*))?$/);
   const placeIdx = _buildPlaceIndex();
-  const picksHTML = (seg.picks || []).slice(0, 3).map(p => {
+  const picks = (Array.isArray(seg.picks) ? seg.picks : []).filter(p => p?.title).slice(0, 3);
+  const picksHTML = picks.map(p => {
     const meta = placeIdx[p.title];
     const menuLine = meta?.menu ? `<span class="ai-pick-menu">${icon("ph-fork-knife")} ${escape(meta.menu.slice(0, 40))}</span>` : "";
     const gugunLine = meta?.gugun ? `<span class="ai-pick-gugun">${icon("ph-map-pin")} ${escape(meta.gugun)}</span>` : "";
-    const extras = [menuLine, gugunLine].filter(Boolean).join(" ");
-    return `<li>${linkFor(p.title, `<strong>${escape(p.title || "")}</strong>`)}${p.why ? ` — ${escape(p.why)}` : ""}${extras ? `<br>${extras}` : ""}</li>`;
+    return `<li>${rowFor(p.title, `<strong>${escape(p.title)}</strong>${p.why ? `<span class="ai-row-why">${escape(p.why)}</span>` : ""}${menuLine}${gugunLine}`)}</li>`;
   }).join("");
-  const courses = (ai.courses || []).slice(0, 3);
-  const courseTabs = courses.length
-    ? `<div class="ai-courses">${courses.map((c, i) =>
-        `<details class="ai-course"${i === 0 ? " open" : ""}>
-          <summary>${escape(c.label || "코스")}${c.title ? ` · ${escape(c.title)}` : ""}</summary>
-          ${(c.stops || []).length ? `<ol class="ai-stops">${c.stops.map(s => `<li>${linkFor(s, escape(s))}</li>`).join("")}</ol>` : ""}
+  const courses = (Array.isArray(ai.courses) ? ai.courses : []).filter(Boolean).slice(0, 3);
+  const coursesHTML = courses.map((c, i) =>
+    `<details class="ai-course"${i === 0 ? " open" : ""}>
+          <summary><span class="ai-course-head"><span class="ai-course-who">${escape(c.label || "코스")}</span>${c.title ? `<span class="ai-course-name">${escape(c.title)}</span>` : ""}</span>${icon("ph-caret-down")}</summary>
+          ${(c.stops || []).length ? `<ol class="ai-stops">${c.stops.map(s => `<li>${rowFor(s, escape(s))}</li>`).join("")}</ol>` : ""}
           ${c.note ? `<p class="ai-course-note">${escape(c.note)}</p>` : ""}
-        </details>`).join("")}</div>`
-    : "";
+        </details>`).join("");
   return `<article class="ai-pick" aria-label="AI ${escape(tag)}의 부산 추천">
-    <div class="ai-pick-label">${icon("ph-robot")} AI Pick · ${escape(tag)}의 부산${wx ? ` · ${escape(wx)}` : ""}${staleNote}</div>
-    <p class="ai-pick-summary">${escape(seg.summary)}</p>
-    ${picksHTML ? `<ul class="ai-pick-list">${picksHTML}</ul>` : ""}
-    ${courseTabs}
+    <div class="ai-pick-label">${icon("ph-robot")}<span>AI Pick · ${escape(tag)}의 부산${wx ? ` · ${escape(wx)}` : ""}${staleNote}</span></div>
+    <p class="ai-pick-summary">${escape(summary)}</p>
+    ${alertText ? `<p class="ai-pick-alert">${icon("ph-warning-circle")}<span>${escape(alertText)}</span></p>` : ""}
+    ${picksHTML ? `<h3 class="ai-group-title">볼거리</h3>
+    <ul class="ai-pick-list">${picksHTML}</ul>` : ""}
+    ${coursesHTML ? `<h3 class="ai-group-title">추천 코스</h3>
+    <div class="ai-courses">${coursesHTML}</div>` : ""}
   </article>`;
 }
 

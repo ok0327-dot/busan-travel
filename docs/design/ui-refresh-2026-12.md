@@ -117,7 +117,8 @@ UI 크롬의 이모지(섹션 제목·바로가기 칩·날짜 요약·배지·�
 - **섹션**(`.highlight-section` `.popular-section` `.new-section` `.reservation-section` `.nearby-section` `.mishik-section` …): 왼쪽 색줄·섹션 색 배경 제거.
   시트 바탕 `--surface`, 섹션 사이 8px `--bg` 띠. 제목 `.hs-title` = 아이콘(20px, `--text-2`) + 20px/700. 부제 `.hs-note` 13px `--text-3`.
 - **페이지 머리**(`.highlight-hero`): 그라데이션 배너 → 깔끔한 제목 26px/700 + 한 줄 부제(`--text-2`).
-- **카드**(`.hero-card` `.popular-card` `.new-card` `.blog-card` `.course-card` `.card` `.content-card` `.narrative-hero` `.ai-pick`): `--surface` + 1px `--border` + `--r-lg`, 왼쪽 색줄 없음.
+- **카드**(`.hero-card` `.popular-card` `.new-card` `.blog-card` `.course-card` `.card` `.content-card` `.narrative-hero`): `--surface` + 1px `--border` + `--r-lg`, 왼쪽 색줄 없음.
+- **AI 추천**(`.ai-pick`): `--accent-soft` 바탕 위에 묶음마다 `--surface` 상자. 소제목 `볼거리`(한 상자) · `추천 코스`(사람별 상자, 들르는 순서는 번호+선). 줄 전체가 버튼(44px 이상)이고 화살표는 상세로 이어지는 줄에만. 요약 끝 `⚠ 사전예약:` 은 따로 한 줄. — 한 면에 헤어라인만 쓰니 나열처럼 보인다는 사용자 의견(2026-12-17).
   누름 `:active{transform:scale(.98)}`(모션 허용 시). AI 추천·이달의 이야기·이번주 마감은 `--accent-soft`/`--warning-soft` 면 하나로만 구분.
 - **목록 줄**(`.chip`(목록) · `.urg-item` · 제철 `li`): 최소 높이 48px, 헤어라인 구분, 오른쪽 `ph-caret-right`(`--text-3`).
 - **순위 숫자**(`.popular-rank`): 15px/700 `--text-3` tabular (1~3위만 `--accent-text`).

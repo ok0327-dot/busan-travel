@@ -1179,27 +1179,27 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   .urg-more:hover { color: var(--text); }
 }
 
-/* AI 추천 — accent-soft 면 하나 / AI pick: one accent-soft surface */
+/* AI 추천 — 옅은 주황 면은 바탕(트레이)만, 내용은 묶음마다 흰 상자 / AI pick: tinted tray, one white box per group */
 .ai-pick {
   margin: var(--sp-4) var(--sp-4) 0;
-  padding: var(--sp-5);
+  padding: var(--sp-4);
   border-radius: var(--r-lg);
   background: var(--accent-soft);
 }
 .ai-pick-label {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   gap: 6px;
   color: var(--accent-text);
   font-size: var(--fs-meta);
   font-weight: 700;
+  line-height: 1.5;
 }
-.ai-pick-label i.ph { font-size: 16px; }
+.ai-pick-label > i.ph { flex: none; margin-top: 2px; font-size: 16px; vertical-align: 0; }
 .ai-pick-stale {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
+  margin-left: 6px;
   padding: 1px var(--sp-2);
   border-radius: var(--r-pill);
   background: var(--surface);
@@ -1214,69 +1214,124 @@ body:not([data-view="map"]) #sheet { transform: none !important; }
   font-weight: 500;
   line-height: 1.6;
 }
-.ai-pick-list { list-style: none; margin-top: var(--sp-3); }
-.ai-pick-list li {
-  padding: 10px 0;
-  border-top: 1px solid var(--line-on-tint);
+/* 요약 끝에 붙어 오던 사전예약 알림 / booking notice split out of the summary */
+.ai-pick-alert {
+  display: flex;
+  gap: 6px;
+  margin-top: var(--sp-2);
+  color: var(--danger);
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  line-height: 1.5;
+}
+.ai-pick-alert i.ph { flex: none; margin-top: 2px; font-size: 16px; vertical-align: 0; }
+/* 묶음 소제목 / group heading */
+.ai-group-title {
+  margin: var(--sp-4) 0 6px;
+  color: var(--text);
+  font-size: var(--fs-body);
+  font-weight: 700;
+}
+/* 흰 상자: 볼거리는 한 상자, 코스는 사람별로 한 상자 / white boxes */
+.ai-pick-list,
+.ai-course {
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+.ai-pick-list { list-style: none; padding: 0 14px; }
+.ai-pick-list li + li { border-top: 1px solid var(--border); }
+.ai-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-height: 44px;
   color: var(--text-2);
   font-size: var(--fs-body);
-  line-height: 1.55;
+  line-height: 1.45;
+  text-align: left;
 }
-.ai-pick-list strong { color: var(--text); font-weight: 600; }
+.ai-pick-list .ai-row { padding: 10px 0; }
+.ai-row-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ai-row-body strong { display: block; color: var(--text); font-weight: 600; }
+.ai-row-why { display: block; margin-top: 2px; color: var(--text-3); font-size: var(--fs-meta); }
+.ai-row > i.ph { flex: none; font-size: 16px; color: var(--text-3); vertical-align: 0; }
 .ai-pick-menu,
 .ai-pick-gugun {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  margin-right: var(--sp-2);
+  margin: 2px var(--sp-2) 0 0;
   color: var(--text-3);
   font-size: var(--fs-meta);
 }
-.ai-link {
-  color: inherit;
-  text-align: left;
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  text-decoration-thickness: 1.5px;
-  text-underline-offset: 3px;
-}
 @media (hover: hover) {
-  .ai-link:hover { color: var(--accent-text); }
+  .ai-link:hover,
+  .ai-link:hover strong { color: var(--accent-text); }
 }
-.ai-courses { margin-top: var(--sp-1); border-top: 1px solid var(--line-on-tint); }
-.ai-course + .ai-course { border-top: 1px solid var(--line-on-tint); }
+.ai-courses { display: flex; flex-direction: column; gap: var(--sp-2); }
+.ai-course { padding: 0 14px; }
 .ai-course > summary {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
   min-height: 44px;
-  color: var(--text);
-  font-size: var(--fs-body);
-  font-weight: 600;
+  padding: 7px 0;
   list-style: none;
   cursor: pointer;
 }
 .ai-course > summary::-webkit-details-marker { display: none; }
-.ai-course > summary::after {
-  content: "\e136";
-  margin-left: auto;
-  font-family: "Phosphor";
+.ai-course-head { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ai-course-who { display: block; color: var(--accent-text); font-size: var(--fs-caption); font-weight: 700; }
+.ai-course-name { display: block; margin-top: 1px; color: var(--text); font-size: var(--fs-body); font-weight: 600; line-height: 1.4; }
+.ai-course > summary > i.ph {
+  flex: none;
   font-size: 16px;
   color: var(--text-3);
+  vertical-align: 0;
   transition: transform var(--dur-2) var(--ease);
 }
-.ai-course[open] > summary::after { transform: rotate(180deg); }
-.ai-stops {
-  padding: 0 0 var(--sp-2) 22px;
-  color: var(--text-2);
-  font-size: var(--fs-body);
-  line-height: 1.6;
+.ai-course[open] > summary > i.ph { transform: rotate(180deg); }
+/* 들르는 순서: 번호 + 잇는 선 / numbered route with a connecting line */
+.ai-stops { list-style: none; counter-reset: stop; }
+.ai-stops li { position: relative; padding-left: 32px; counter-increment: stop; }
+.ai-stops li::before {
+  content: counter(stop);
+  position: absolute;
+  z-index: 1;
+  top: 11px;
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: var(--fs-caption);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
-.ai-stops li + li { margin-top: 2px; }
+.ai-stops li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 35px;
+  bottom: -9px;
+  left: 10px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--border);
+}
+.ai-stops .ai-row { padding: 10px 0; }
 .ai-course-note {
-  padding-bottom: var(--sp-3);
+  padding: 2px 0 var(--sp-3);
   color: var(--text-3);
   font-size: var(--fs-meta);
+  line-height: 1.5;
+}
+/* 좁은 폰: 안쪽 상자 폭 300px 이상 유지 / narrow phones: keep inner boxes >= 300px wide */
+@media (max-width: 380px) {
+  .ai-pick { padding: var(--sp-4) var(--sp-3); }
 }
 
 /* 순위 목록 (인기 맛집·공연전시·근교·미식·제철 매칭) — 헤어라인 줄 / ranked lists as hairline rows */
