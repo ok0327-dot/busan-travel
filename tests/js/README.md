@@ -35,6 +35,8 @@ REPLAY_INCLUDE_ONGOING=0 TZ=Asia/Seoul node --test tests/js/   # 진행 중 행�
 
 ## 구성 / Layout
 
+- `info_accuracy.test.mjs` — 정보 정확성: 고른 날의 날씨·관람연령(만 9세)·예매 '마감'과 '예상'·맛집 쉬는 날·발췌와 출처.
+  가짜 행사와 고정 시계(2026-12-24 목 20시)로 main.js 함수를 직접 부른다.
 - `replay_lib.mjs` — main.js 에서 최상위 함수·상수를 **이름으로** 뽑아(문자열·템플릿·정규식을 건너뛰는 괄호 짝 맞추기)
   `node:vm` 에 넣고, 시계를 고정한 `Date` 와 작은 가짜 DOM 으로 진짜 `renderTodayHighlights` 를 실행한다.
   렌더된 버튼을 실제로 클릭해 `showDetail` 로 넘어가는 행사를 받아 온다. 필요한 함수(`REQUIRED_FUNCTIONS`)나

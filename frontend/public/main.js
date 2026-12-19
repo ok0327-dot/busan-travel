@@ -205,12 +205,13 @@ function _badgeWeatherHTML(target) {
 // 상세 카드의 날씨 줄 — 고른 날짜(토요일이면 이틀) 예보. 오늘이면 그 장소의 지금 예보를 앞에 붙인다.
 // 행사가 고른 날에 열리지 않으면 행사 첫날의 예보.
 function _detailWeatherHTML(poi) {
-  if (!poi.nx || !poi.ny) return "";
+  // 하루 예보는 부산 전체 값 → 좌표 없는 부산 행사에도 쓴다. 근교 행사(region)에는 쓰지 않는다.
+  if (poi.region || (!poi.start && !(poi.nx && poi.ny))) return "";
   const now = new Date();
   let target = currentTargetDate || now;
   if (parseDate(poi.start) && !_inTargetWindow(poi, target)) target = parseDate(poi.start);
   const lines = [];
-  if (_localIso(target) === _localIso(now)) {
+  if (poi.nx && poi.ny && _localIso(target) === _localIso(now)) {
     const f = nearestForecast(poi.nx, poi.ny, now);
     const badge = weatherBadge(f);
     if (badge) lines.push(`지금 ${badge}${f.tmp != null ? ` ${Math.round(f.tmp)}°` : ""}`);

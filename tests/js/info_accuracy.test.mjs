@@ -48,6 +48,17 @@ describe("🌤 날씨 — 고른 날짜의 예보만 / weather of the selected d
     run("dailyWeather = buildDailyWeather(null)");
     assert.equal(call("_badgeWeatherHTML", at("2026-12-26")), "");
   });
+  test("상세: 좌표 없는 부산 행사에도 날씨가 나오고, 열리지 않는 날·근교 행사에는 안 나온다", () => {
+    const v = view([]);
+    setWeather(v, [day("2026-12-26"), day("2026-12-27", { tmin: 2, tmax: 8 })]);
+    v.ctx.__target = new Date(2026, 11, 26);
+    run("currentTargetDate = window.__target", v);
+    const w = (p) => text(v.ctx._detailWeatherHTML({ start: "2026-12-11", end: "2027-03-28", ...p }));
+    assert.match(w({}), /12\/26\(토\).*-1~5°.*12\/27\(일\).*2~8°/);
+    assert.ok(!/12\/27/.test(w({ end: "2026-12-26" })));
+    assert.equal(w({ region: "울산" }), "");
+    assert.equal(text(v.ctx._detailWeatherHTML({ title: "좌표 없는 장소" })), "");
+  });
   test("시각 예보는 3시간 넘게 떨어지면 쓰지 않는다", () => {
     run(`weatherIndex = buildWeatherIndex({ data: { "97_74": [{ ts: "20261224T18:00", tmp: 3, sky: 1 }] } })`);
     assert.equal(call("nearestForecast", 97, 74, new Date(2026, 11, 24, 20))?.tmp, 3);
