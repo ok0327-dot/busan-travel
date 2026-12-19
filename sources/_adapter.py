@@ -40,8 +40,9 @@ from sources._http import DEFAULT_HEADERS
 # GitHub 러너가 원문·URL 인코딩형 모두 *** 로 가리지만(ValueEncoders.UriDataEscape — 실측 확인),
 # 로컬 실행·복사한 로그 등 **러너 밖**에서는 아무도 안 가려 준다 → 이중 안전장치.
 # / Actions masks raw + URI-escaped secrets; this covers everything outside the runner.
-# 이름이 key/token/secret 으로 끝나는 쿼리 파라미터 전부(ServiceKey·crtfc_key·access_token…).
-_SECRET_QS = re.compile(r"(?i)([?&][^=&\s]*(?:key|token|secret)=)[^&\s#'\"]+")
+# 이름이 key/token/secret 으로 끝나는 쿼리 파라미터 전부(ServiceKey·crtfc_key·access_token…)
+# + KOPIS 의 service(서비스키 자리 이름이 그냥 'service' 다).
+_SECRET_QS = re.compile(r"(?i)([?&](?:[^=&\s]*(?:key|token|secret)|service)=)[^&\s#'\"]+")
 
 
 def redact(text: str) -> str:
