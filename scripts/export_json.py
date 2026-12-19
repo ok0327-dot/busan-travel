@@ -29,10 +29,11 @@ OUT_DIR = ROOT / "frontend" / "public" / "data"
 sys.path.insert(0, str(ROOT))
 from sources._booking_calendar import estimated_opens_at  # noqa: E402
 from sources._event_groups import mark_duplicates  # noqa: E402
+from sources._family import is_family_event  # noqa: E402
 from sources._tour_filter import (  # noqa: E402
     importance_score,
     is_venue_maintenance,
-    SCALE_POSITIVE_KEYWORDS,
+    scale_keywords,
     NEGATIVE_KEYWORDS as TOUR_NEGATIVE_KEYWORDS,
 )
 from sources._kst import today_kst  # noqa: E402
@@ -131,7 +132,7 @@ def _duration_days(start: str | None, end: str | None) -> int | None:
 def _hero_tags(title: str | None, description: str | None) -> list[str]:
     """제목/설명에 매칭되는 규모 태그 추출 ('국제', '전국', 'BIFF' 등)."""
     blob = f"{title or ''} {description or ''}"
-    tags = [kw for kw in SCALE_POSITIVE_KEYWORDS if kw in blob]
+    tags = scale_keywords(blob)
     # 중복 축소 + 최대 2개
     seen = set()
     out = []
@@ -425,20 +426,17 @@ def select_ongoing_events(events, today: date) -> list[dict]:
     return out
 
 
-def export_events(conn: sqlite3.Connection) -> tuple[dict[str, int], int]:
-    """월별 분할 + 날짜 없는 것은 events-undated.json + 진행 중 보조 파일 events-ongoing.json.
-
-    반환: (월별 건수 dict → manifest counts.events_by_month, events-ongoing.json 건수).
+def load_event_rows(conn: sqlite3.Connection, today: date) -> list[dict]:
+    """화면에 나갈 행사·블로그 목록 — export_events 와 ai_summary.py 가 같은 목록을 쓴다.
 
     blog_post 는 TOUR_NEGATIVE_KEYWORDS 로 1차 필터링해 관광 무관 시정 공지 제거.
     exhibition/performance 는 sources/_venues.py 의 is_major venue 통과 건만 keep
     (동네 갤러리·카페 전시·지역명만 있는 소규모 건 drop).
     festival 은 전부 keep (축제 성격이라 규모 무관 관광 가치).
 
-    P3 노이즈 정리: end_date 가 today-14일 이전인 종료 행사는 export 에서 제외.
+    P3 노이즈 정리: end_date 가 today-14일 이전인 종료 행사는 제외.
     """
-    expired_cutoff = (today_kst() - timedelta(days=14)).isoformat()
-    by_month: dict[str, list] = defaultdict(list)
+    expired_cutoff = (today - timedelta(days=14)).isoformat()
     blog_kept = blog_dropped = 0
     minor_dropped = 0
     expired_dropped = 0
@@ -471,14 +469,29 @@ def export_events(conn: sqlite3.Connection) -> tuple[dict[str, int], int]:
         kept_rows.append(row)
     # 출처가 다른 같은 행사는 대표 하나만 화면에 나간다(나머지에 dup_of) — 나눠 담기 전에 묶어야
     # 월별 파일과 진행 중 파일이 같은 결과를 싣는다
-    n_dup = mark_duplicates(kept_rows, today_kst())
-    print(f"[dup] 같은 행사로 묶음={n_dup}")
+    n_dup = mark_duplicates(kept_rows, today)
+    # 묶은 뒤에 판정 — 관람연령·아동공연 표시가 다른 출처에서 채워졌을 수 있다
     for row in kept_rows:
-        key = row["start"][:7] if row["start"] and len(row["start"]) >= 7 else "undated"  # YYYY-MM
-        by_month[key].append(row)
+        if row["category"] != "blog_post":
+            row["family"] = is_family_event(row["title"], for_kids=row["for_kids"], min_age=row["min_age"])
+    print(f"[dup] 같은 행사로 묶음={n_dup}")
     print(f"[blog filter] kept={blog_kept} dropped={blog_dropped}")
     print(f"[venue filter] exhibition/performance minor dropped={minor_dropped}")
     print(f"[expired filter] end_date<{expired_cutoff} dropped={expired_dropped}")
+    return kept_rows
+
+
+def export_events(conn: sqlite3.Connection, today: date | None = None) -> tuple[dict[str, int], int]:
+    """월별 분할 + 날짜 없는 것은 events-undated.json + 진행 중 보조 파일 events-ongoing.json.
+
+    반환: (월별 건수 dict → manifest counts.events_by_month, events-ongoing.json 건수).
+    """
+    today = today or today_kst()
+    kept_rows = load_event_rows(conn, today)
+    by_month: dict[str, list] = defaultdict(list)
+    for row in kept_rows:
+        key = row["start"][:7] if row["start"] and len(row["start"]) >= 7 else "undated"  # YYYY-MM
+        by_month[key].append(row)
     result = {}
     for key, rows in by_month.items():
         fname = f"events-{key}.json"
@@ -488,7 +501,6 @@ def export_events(conn: sqlite3.Connection) -> tuple[dict[str, int], int]:
         )
         result[key] = len(rows)
     # 진행 중 보조 파일은 0건이어도 매번 덮어쓴다 (어제 내용이 남아 끝난 행사가 계속 보이지 않게)
-    today = today_kst()
     ongoing = select_ongoing_events(kept_rows, today)
     (OUT_DIR / "events-ongoing.json").write_text(
         json.dumps({"count": len(ongoing), "as_of": today.isoformat(), "events": ongoing},

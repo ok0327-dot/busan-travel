@@ -135,6 +135,17 @@ SCALE_POSITIVE_KEYWORDS: tuple[str, ...] = (
     "아시아", "월드", "페스티벌", "BIFF", "부산국제",
 )
 
+
+
+def scale_keywords(text: str | None) -> list[str]:
+    """규모를 말해 주는 낱말들. '전국투어' 의 '전국' 은 규모가 아니라 순회공연이라는 뜻 → 세지 않는다.
+
+    (2026-12: 가수 전국투어 콘서트 10여 편이 '전국' 가산점으로 빛축제와 같은 점수를 받아 주말 추천을 채웠다)
+    """
+    t = re.sub(r"전국\s*(?:순회|투어|TOUR)", "", text or "", flags=re.I)
+    return [kw for kw in SCALE_POSITIVE_KEYWORDS if kw in t]
+
+
 # 소규모/제한적 이벤트 힌트 (감점)
 SCALE_NEGATIVE_KEYWORDS: tuple[str, ...] = (
     "회원 한정", "회원만", "조합원", "동호회",
@@ -236,10 +247,8 @@ def importance_score(
     # 키워드 기반 규모
     title_blob = title or ""
     desc_blob = description or ""
-    for kw in SCALE_POSITIVE_KEYWORDS:
-        if kw in title_blob:
-            score += 2
-            break
+    if scale_keywords(title_blob):
+        score += 2
     for kw in SCALE_NEGATIVE_KEYWORDS:
         if kw in title_blob or kw in desc_blob:
             score -= 3

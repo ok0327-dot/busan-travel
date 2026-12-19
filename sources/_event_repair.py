@@ -178,6 +178,12 @@ def _fill_age(conn: sqlite3.Connection) -> int:
     return n
 
 
+def _fix_tier(conn: sqlite3.Connection) -> int:
+    """비짓부산(부산관광공사) 공식 일정인데 출처 등급이 비어 있는 행 — AI 추천 후보 조건이 S/A 다."""
+    return conn.execute(
+        "UPDATE events SET trust_tier='S' WHERE source='vb_schedule' AND trust_tier IS NULL").rowcount
+
+
 def repair_events(conn: sqlite3.Connection, today: date) -> dict[str, int]:
     """전부 실행하고 고친 건수를 돌려준다."""
     stats = {
@@ -188,6 +194,7 @@ def repair_events(conn: sqlite3.Connection, today: date) -> dict[str, int]:
         "tentative": _fix_tentative(conn),
         "hours": _fix_hours(conn),
         "age": _fill_age(conn),
+        "tier": _fix_tier(conn),
     }
     conn.commit()
     return stats

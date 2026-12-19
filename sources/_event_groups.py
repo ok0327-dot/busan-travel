@@ -87,6 +87,9 @@ def _same_by_title(a: dict, b: dict) -> bool:
     if not same_start and not (kopis_pair and _overlap(_period(a), _period(b))):
         return False
     ca, cb = title_core(a.get("title")), title_core(b.get("title"))
+    # 같은 공연장·겹치는 기간이면 짧은 제목도 앞머리로 맞춘다 — '해밀턴' = '해밀턴 내한공연 (Musical HAMILTON)'
+    if kopis_pair and min(len(ca), len(cb)) >= 2 and (ca.startswith(cb) or cb.startswith(ca)):
+        return True
     return min(len(ca), len(cb)) >= 4 and (ca in cb or cb in ca)
 
 

@@ -423,6 +423,8 @@ def fetch_schedule_board() -> list[Event]:
                 lon=lon,
                 url=detail_url,
                 story_url=detail_url,
+                # 부산관광공사 공식 일정 — 등급이 비어 있어 AI 추천 후보(S/A)에서 빛축제·트리축제가 통째로 빠졌었다
+                trust_tier="S",
                 raw={"card_text": card_text[:200]},
             ))
     print(f"[vb_schedule] parsed: {len(events)}", file=sys.stderr)
