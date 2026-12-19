@@ -44,3 +44,11 @@ def find_age_text(description: str | None) -> str | None:
     if not m or parse_min_age(m.group(1)) is None:
         return None
     return m.group(1).strip()
+
+
+# 제목에 붙은 성인 공연 표시: "최현우 19+I", "○○ 콘서트 [19금]" / adult-only marks in titles
+_TITLE_ADULT_RE = re.compile(r"(?<!\d)(?:19\s*(?:\+|금(?![가-힣]))|성인\s*(?:전용|극))")
+
+
+def age_from_title(title: str | None) -> str | None:
+    return "만 19세 이상" if _TITLE_ADULT_RE.search(title or "") else None

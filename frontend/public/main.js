@@ -61,6 +61,7 @@ let map;
 let clusterers = {}; // category → MarkerClusterer
 let allMarkers = {}; // category → [{marker, poi}]
 let weatherIndex = null; // cellKey(`nx_ny`) → sorted list
+let dailyWeather = null; // "YYYY-MM-DD" → 하루 예보 (weather-daily.json). 파일을 못 받았으면 null
 let weatherOverlays = []; // CustomOverlay[] 현재 표시 중 날씨 배지
 let currentTargetDate = new Date(); // 현재 선택된 날짜 (chip preset)
 let coursesData = null; // courses.json
@@ -143,6 +144,8 @@ function parseTs(ts) {
   return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5] || 0));
 }
 
+// 시각 하나의 예보 — 3시간 넘게 떨어진 예보는 쓰지 않는다 (전엔 48시간까지 허용해 토요일에 목요일 날씨가 보였다).
+// Hourly forecast closest to targetDate; never borrow one that is more than 3 hours away.
 function nearestForecast(nx, ny, targetDate) {
   if (!weatherIndex) return null;
   const key = `${nx}_${ny}`;
@@ -156,9 +159,73 @@ function nearestForecast(nx, ny, targetDate) {
     const diff = Math.abs(t.getTime() - target);
     if (diff < bestDiff) { bestDiff = diff; best = f; }
   }
-  // 2일 이상 차이면 매칭 안함
-  if (bestDiff > 48 * 3600 * 1000) return null;
+  if (bestDiff > 3 * 3600 * 1000) return null;
   return best;
+}
+
+// ───────── 하루 예보 (weather-daily.json — 기상청 단기·중기, 빈 날만 Open-Meteo) ─────────
+function buildDailyWeather(file) {
+  if (!Array.isArray(file?.days)) return null;
+  return Object.fromEntries(file.days.filter(d => d?.date).map(d => [d.date, d]));
+}
+// 화면에 보여 줄 날짜들 — 토요일을 고르면 주말 이틀 / Saturday means the whole weekend
+function _targetDates(target) {
+  const d0 = new Date(target.getFullYear(), target.getMonth(), target.getDate());
+  if (d0.getDay() !== 6) return [d0];
+  const d1 = new Date(d0); d1.setDate(d1.getDate() + 1);
+  return [d0, d1];
+}
+// 예보 한 마디의 조각들 {icon, label, temp, rain}. 모르는 값은 빈 글자.
+function _dayWeatherParts(d) {
+  const w = weatherIcon(d);
+  const temp = d.tmin != null && d.tmax != null ? `${d.tmin}~${d.tmax}°` : "";
+  const wet = d.pty && Array.isArray(d.wet) ? `${d.wet[0]}~${d.wet[1]}시` : "";
+  return { icon: w?.icon || "", label: w?.label || "", temp, wet, pop: d.pop != null ? `${d.pop}%` : "" };
+}
+// Open-Meteo 는 CC BY 4.0 — 값 옆에 출처 링크가 있어야 한다 (https://open-meteo.com/en/license)
+function _weatherCreditHTML(days) {
+  return days.some(d => d?.source === "open_meteo")
+    ? ` <a class="wx-src" href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>` : "";
+}
+// 상단 날짜 요약의 날씨. 하루면 "☀ 3~11°", 토요일이면 "토 ☀ 3~11°  일 🌧 4~8° 70%". 예보가 없는 날은 그렇다고 쓴다.
+function _badgeWeatherHTML(target) {
+  if (!dailyWeather) return "";
+  const dates = _targetDates(target);
+  const days = dates.map(d => dailyWeather[_localIso(d)] || null);
+  if (!days.some(Boolean)) return "예보 없음";
+  return dates.map((date, i) => {
+    const name = dates.length > 1 ? `${_DOW[date.getDay()]} ` : "";
+    if (!days[i]) return `${name}예보 없음`;
+    const w = _dayWeatherParts(days[i]);
+    // 강수확률은 우산을 생각할 만할 때만 (좁은 화면) / show rain chance only when it matters
+    const rain = days[i].pty || (days[i].pop ?? 0) >= 30 ? ` ${iconLabeled("ph-drop", "강수확률")}${w.pop}` : "";
+    return `<span class="db-day">${name}${w.icon ? iconLabeled(w.icon, w.label) : ""} ${w.temp}${rain}</span>`;
+  }).join(" ") + _weatherCreditHTML(days);
+}
+// 상세 카드의 날씨 줄 — 고른 날짜(토요일이면 이틀) 예보. 오늘이면 그 장소의 지금 예보를 앞에 붙인다.
+// 행사가 고른 날에 열리지 않으면 행사 첫날의 예보.
+function _detailWeatherHTML(poi) {
+  if (!poi.nx || !poi.ny) return "";
+  const now = new Date();
+  let target = currentTargetDate || now;
+  if (parseDate(poi.start) && !_inTargetWindow(poi, target)) target = parseDate(poi.start);
+  const lines = [];
+  if (_localIso(target) === _localIso(now)) {
+    const f = nearestForecast(poi.nx, poi.ny, now);
+    const badge = weatherBadge(f);
+    if (badge) lines.push(`지금 ${badge}${f.tmp != null ? ` ${Math.round(f.tmp)}°` : ""}`);
+  }
+  const days = dailyWeather ? _targetDates(target).filter(d => !poi.start || _inTargetWindow(poi, d)) : [];
+  const got = [];
+  for (const date of days) {
+    const d = dailyWeather[_localIso(date)];
+    if (!d) continue;   // 예보가 없는 날은 줄을 만들지 않는다 (상단 요약이 '예보 없음'을 알린다)
+    got.push(d);
+    const w = _dayWeatherParts(d);
+    lines.push([`${_mdw(date)}`, w.icon ? `${icon(w.icon)} ${w.label}${w.wet ? ` ${w.wet}` : ""}` : "", w.temp,
+      w.pop ? `강수 ${w.pop}` : ""].filter(Boolean).join(" "));
+  }
+  return lines.length ? `<div class="card-meta">${lines.join(" · ")}${_weatherCreditHTML(got)}</div>` : "";
 }
 
 // 아이콘 + 글자 HTML ("☁ 흐림" 꼴). 날씨를 모르면 "".
@@ -334,6 +401,10 @@ function applyDateFilter(target, { render = true } = {}) {
 
 // ───────── 날씨 배지 (지도 level <= 5 에서 festival/beach 에만) ─────────
 function refreshWeatherBadges(targetDate) {
+  // 오늘이면 지금, 다른 날이면 나들이 시간(14시) 예보 / now for today, 2pm for other days
+  if (_localIso(targetDate) !== _localIso(new Date())) {
+    targetDate = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate(), 14);
+  }
   // 기존 overlay 제거
   for (const o of weatherOverlays) o.setMap(null);
   weatherOverlays = [];
@@ -709,7 +780,8 @@ function _reopenDetail(key, ctx) {
   }
   m = /^festival:(\d+)$/.exec(key);
   if (m) {
-    const ev = (window.__data?.allEventPoi || []).find(x => x.id === Number(m[1]));
+    const id = window.__data?.eventAlias?.get(Number(m[1])) ?? Number(m[1]);
+    const ev = (window.__data?.allEventPoi || []).find(x => x.id === id);
     if (!ev) return false;
     _withDetailCtx(ctx, () => showDetail(ev));
     return true;
@@ -847,6 +919,59 @@ function _bindUiState() {
   window.addEventListener("popstate", _onPopState);
 }
 
+// 정보 출처 이름 — 공식 일정인지 블로그 글인지 알 수 있게. KOPIS 는 이용 조건상 이 문구로 표기해야 한다.
+// Where the record came from; the KOPIS wording is required by its terms of use.
+const SOURCE_NAMES = {
+  kopis: "(재)예술경영지원센터 공연예술통합전산망(www.kopis.or.kr)",
+  dabom: "부산문화포털 다봄", dureraum: "영화의전당", dureraum_film: "영화의전당", bexco: "벡스코",
+  moca_busan: "부산현대미술관", art_busan: "부산시립미술관", festivalbusan: "부산축제조직위원회",
+  busan_festival: "부산광역시 공공데이터", busan_food: "부산광역시 공공데이터", tour_api: "한국관광공사",
+  naver_local: "네이버 지역 검색", naver_neighborhood: "네이버 지역 검색",
+};
+function _sourceName(p) {
+  const src = p.source || "";
+  if (src.startsWith("naver_blog")) return `${formatBlogSource(src)} (블로그 글 — 일정은 공식 공지로 확인)`;
+  if (src.startsWith("vb_")) return "비짓부산(부산관광공사)";
+  return SOURCE_NAMES[src.split(":")[0]] || "";
+}
+// 네이버 블로그 검색으로 붙인 발췌는 가게명이 같은 다른 글이 섞인다 → 글에 가게명이 있을 때만 쓴다.
+// 비짓부산 글(vb_*)은 그 장소를 다룬 공식 소개라 그대로.
+const _SEARCHED_EXCERPT_SOURCES = new Set(["busan_food", "naver_local", "naver_neighborhood"]);
+function _storyText(p) {
+  const squash = s => (s || "").replace(/\s/g, "");
+  const name = squash((p.title || "").replace(/\([^)]*\)/g, ""));
+  const text = squash(p.excerpt);
+  // 두 글자 이름("모리"·"해쉬")은 다른 가게 글("모리에래쉬 부산남구점")에도 들어간다 → 구 이름까지 있어야 한다
+  const area = (p.gugun || "").replace(/(?<=..)[구군]$/, "");
+  const ok = text && (!_SEARCHED_EXCERPT_SOURCES.has(p.source)
+    || (name && text.includes(name) && (name.length > 2 || (area && text.includes(area)))));
+  // "[뮤지컬] 소향씨어터" 처럼 갈래와 장소만 적힌 설명은 이야기가 아니다 (장소는 따로 보여 준다)
+  const desc = p.venue && squash((p.description || "").replace(/^\[[^\]]*\]/, "")) === squash(p.venue) ? "" : p.description;
+  return ((ok ? p.excerpt : "") || desc || "").trim();
+}
+// "KBS홀 [부산] (KBS홀 [부산])" → "KBS홀 [부산]"
+function _venueText(p) {
+  const m = /^(.*\S)\s*\((.*)\)$/.exec(p.venue || "");
+  return m && m[1].trim() === m[2].trim() ? m[1] : p.venue || "";
+}
+// 행사에만 있는 줄: 장소·시간·요금·관람연령·관람시간·예매
+function _eventInfoRows(p) {
+  if (!["festival", "exhibition", "performance"].includes(p.category)) return "";
+  const isShow = p.category === "performance";
+  const age = p.age_text || _ageLabel(p);
+  const ageText = !age ? "" : _tooOldForChild(p) ? `${age} — ${CHILD_AGE}세는 볼 수 없어요`
+    : p.min_age == null ? "미확인 — 예매 전에 확인하세요" : age;
+  const todayIso = _localIso(new Date());
+  const opens = p.booking_opens_at >= todayIso
+    ? `${p.booking_opens_at}${p.booking_opens_estimated ? " 예상 (예년 기준 — 공식 공지 확인)" : ""}` : "";
+  return infoRow(icon("ph-map-pin") + " 장소", _venueText(p))
+    + infoRow(icon("ph-clock") + (isShow ? " 공연시간" : " 시간"), p.showtimes || p.hours)
+    + infoRow(icon("ph-hourglass") + " 관람시간", p.runtime)
+    + infoRow(icon("ph-users-three") + " 관람연령", ageText)
+    + infoRow(icon("ph-calendar-check") + " 예매 시작", opens)
+    + infoRow(icon("ph-calendar-check") + " 예매 마감", p.booking_deadline >= todayIso ? p.booking_deadline : "");
+}
+
 function showDetail(poi) {
   const catDef = CATEGORIES[poi.category] || {};
   const isBlog = poi.category === "blog" || poi.category === "blog_post";
@@ -876,11 +1001,7 @@ function showDetail(poi) {
     ? `<div class="favorite-note">${icon("ph-chat-circle-text")} ${escape(poi.note)}</div>`
     : "";
 
-  const now = new Date();
-  const f = poi.nx && poi.ny ? nearestForecast(poi.nx, poi.ny, now) : null;
-  const weatherLine = f
-    ? `<div class="card-meta">${weatherBadge(f)} ${f.tmp ? f.tmp + "°C " : ""}${f.pop ? "POP " + f.pop + "%" : ""}</div>`
-    : "";
+  const weatherLine = _detailWeatherHTML(poi);
   const _tentative = poi.subtype === "tentative_date";
   const _tentBadge = _tentative
     ? ` <span class="badge badge--warning">예정·잠정</span>`
@@ -895,13 +1016,16 @@ function showDetail(poi) {
     ? `<div class="card-meta rating-line">${renderStars(poi.rating)}${poi.views ? ` · 조회 ${poi.views.toLocaleString()}` : ""}${poi.reviews ? ` · 리뷰 ${poi.reviews}` : ""}</div>`
     : "";
   const externalRatingLine = renderExternalRatings(poi);
-  const excerpt = poi.excerpt || poi.description;
+  const excerpt = _storyText(poi);
+  const isEvent = ["festival", "exhibition", "performance"].includes(poi.category);
+  // 길찾기 목적지 이름 — 행사는 행사명이 아니라 장소명이라야 카카오맵에서 알아볼 수 있다
+  const placeName = (isEvent && _venueText(poi)) || poi.title;
 
   // 좌표 있으면 길찾기, 없으면(미식 가이드 등 좌표 미수록) 상호+구 키워드 검색으로 폴백 → 'undefined' 좌표 깨진 링크 방지
   const hasCoord = poi.lat != null && poi.lon != null;
   const mapLink = hasCoord
-    ? `https://map.kakao.com/link/to/${encodeURIComponent(poi.title)},${poi.lat},${poi.lon}`
-    : `https://map.kakao.com/link/search/${encodeURIComponent(`${poi.gugun ? poi.gugun + " " : ""}${poi.title}`)}`;
+    ? `https://map.kakao.com/link/to/${encodeURIComponent(placeName)},${poi.lat},${poi.lon}`
+    : `https://map.kakao.com/link/search/${encodeURIComponent(`${poi.gugun ? poi.gugun + " " : ""}${placeName}`)}`;
   const mapLinkLabel = hasCoord ? "카카오맵 길찾기" : "카카오맵에서 찾기";
 
   openDetail(_detailHeader() + `
@@ -922,17 +1046,19 @@ function showDetail(poi) {
       ${(() => { const fs = _foodieStoryFor(poi); return fs ? `<div class="card-meta foodie-story-link"><a href="${escape(fs.story_url || fs.url || '#')}" target="_blank" rel="noopener">${icon("ph-cooking-pot")} 향토음식 유래: <strong>${escape(fs.title.replace(/\([^)]*\)/g, '').trim())}</strong> 보기 →</a></div>` : ""; })()}
       ${excerpt ? `<div class="card-excerpt">${escape(excerpt.slice(0, 280))}</div>` : ""}
       ${renderTags(poi.tags)}
-      ${infoRow(icon("ph-clock") + " 영업", poi.hours)}
+      ${_eventInfoRows(poi)}
+      ${isEvent ? "" : infoRow(icon("ph-clock") + " 영업", poi.hours)}
       ${infoRow(icon("ph-prohibit") + " 휴무", poi.holiday)}
       ${infoRow(icon("ph-currency-krw") + " 요금", poi.fee || poi.price)}
       ${infoRow(icon("ph-bus") + " 교통", poi.transport)}
       ${infoRow(icon("ph-lightbulb") + " 팁", poi.tip)}
       ${infoRow(icon("ph-phone") + " 전화", poi.phone)}
+      ${infoRow(icon("ph-info") + " 출처", _sourceName(poi))}
       <div class="btn-row">
         <a class="btn btn--kakao" href="${mapLink}" target="_blank" rel="noopener">${icon("ph-map-pin")} ${mapLinkLabel}</a>
         ${poi.story_url ? `<a class="btn btn--secondary" href="${escape(poi.story_url)}" target="_blank" rel="noopener">${icon("ph-book-open")} 비짓부산</a>` : ""}
-        ${poi.url && poi.url !== poi.story_url ? `<a class="btn btn--ghost" href="${escape(poi.url)}" target="_blank" rel="noopener">${icon("ph-globe")} 홈페이지</a>` : ""}
-        ${_bookingRequired(poi) && poi.url ? `<a class="btn btn--danger" href="${escape(poi.url)}" target="_blank" rel="noopener">${icon("ph-ticket")} 예매하기 →</a>` : ""}
+        ${poi.url && poi.url !== poi.story_url ? `<a class="btn btn--ghost" href="${escape(poi.url)}" target="_blank" rel="noopener">${icon("ph-globe")} ${_bookingRequired(poi) && !poi.booking_url ? "공식 안내·예매" : "홈페이지"}</a>` : ""}
+        ${/^https?:/.test(poi.booking_url || "") ? `<a class="btn btn--danger" href="${escape(poi.booking_url)}" target="_blank" rel="noopener">${icon("ph-ticket")} 예매하기 →</a>` : ""}
       </div>
     </div>
   `, detailOpts);   // 시트 peek → half 는 openDetail 이 올린다
@@ -955,8 +1081,6 @@ function renderVenueDetail(poi) {
   upcoming.sort((a, b) => (a.start || "").localeCompare(b.start || ""));
   const catDef = CATEGORIES[poi.category] || {};
   const catLabel = poi.category === "exhibition" ? "전시" : "공연";
-  const MS = 86400000;
-  const t = new Date(target.getFullYear(), target.getMonth(), target.getDate());
   const venueEventRow = (e, kind) => {
     const start = (e.start || "").slice(5);
     const end = (e.end || "").slice(5);
@@ -965,19 +1089,18 @@ function renderVenueDetail(poi) {
     if (kind === "active") {
       const endD = parseDate(e.end) || parseDate(e.start);
       if (endD) {
-        const left = Math.max(0, Math.round((endD - t) / MS));
-        dBadge = left === 0 ? "오늘 종료" : `D-${left} 종료`;
+        dBadge = _localIso(endD) === _localIso(new Date()) ? "오늘 종료" : `${endD.getMonth() + 1}/${endD.getDate()}까지`;
       } else dBadge = "진행중";
     } else if (kind === "upcoming") {
       const startD = parseDate(e.start);
-      const d = Math.max(0, Math.round((startD - t) / MS));
-      dBadge = d === 0 ? "오늘 시작" : `D-${d}`;
+      dBadge = _localIso(startD) === _localIso(new Date()) ? "오늘 시작" : `${_mdw(startD)} 시작`;
     }
     return `<div class="venue-event">
       <div class="venue-event-title">${escape(e.title || "")}</div>
       <div class="venue-event-meta">
         ${dBadge ? `<span class="venue-event-d${kind === "active" ? " is-active" : ""}">${escape(dBadge)}</span>` : ""}
         <span>${escape(dateRange)}</span>
+        ${[e.showtimes, _ageLabel(e), e.price].filter(Boolean).map(x => `<span>${escape(String(x).slice(0, 60))}</span>`).join("")}
         ${e.url ? `<a href="${escape(e.url)}" target="_blank" rel="noopener">원문 →</a>` : ""}
       </div>
     </div>`;
@@ -995,6 +1118,7 @@ function renderVenueDetail(poi) {
       ${poi.address ? `<div class="card-meta">${icon("ph-map-pin")} ${escape(poi.address)}</div>` : ""}
       ${section(`${icon("ph-record")} 지금 진행중 ${active.length}건`, active, "active")}
       ${section(`${icon("ph-calendar-blank")} 예정 ${upcoming.length}건`, upcoming, "upcoming")}
+      ${[...active, ...upcoming].some(e => e.source === "kopis") ? `<div class="card-meta">공연 정보 출처: ${escape(SOURCE_NAMES.kopis)}</div>` : ""}
       ${!active.length && !upcoming.length ? `<div class="card-meta venue-empty">현재/예정 행사 없음 ${past.length ? `(지난 행사 ${past.length}건)` : ""}</div>` : ""}
       <div class="btn-row">
         <a class="btn btn--kakao" href="${mapLink}" target="_blank" rel="noopener">${icon("ph-map-pin")} 카카오맵 길찾기</a>
@@ -1209,7 +1333,7 @@ async function init() {
   window.__map = map;
 
   $status.textContent = "데이터 로딩 중…";
-  const [manifest, places, weatherShort, beaches, courses, seasonal, favorites, guides, content, nearby, mishik] = await Promise.all([
+  const [manifest, places, weatherShort, beaches, courses, seasonal, favorites, guides, content, nearby, mishik, weatherDaily] = await Promise.all([
     fetchJson("./data/manifest.json"),
     fetchJson("./data/places.json"),
     fetchJson("./data/weather-short.json"),
@@ -1221,6 +1345,7 @@ async function init() {
     fetchJson("./data/content/index.json").catch(() => ({ count: 0, items: [] })),  // Step 2 — 자체 발행 콘텐츠
     fetchJson("./data/nearby-festivals.json").catch(() => ({ festivals: [] })),  // 부산 근교(경남·경주) 축제 — 별도 파이프라인
     fetchJson("./data/mishik-guide.json").catch(() => ({ restaurants: [] })),  // 부산 미식 가이드 — 정적 큐레이션 JSON (없으면 섹션 숨김)
+    fetchJson("./data/weather-daily.json").catch(() => null),  // 하루 단위 예보 (없으면 날씨 칸을 비운다)
   ]);
   coursesData = courses;
   window.__seasonal = seasonal;
@@ -1260,10 +1385,12 @@ async function init() {
   // festival 은 이벤트 단위 마커, exhibition/performance 는 venue 로 aggregate
   // → 한 venue(F1963, 영화의전당 등) 에 여러 전시가 있을 때 마커 1개로 묶고
   //   클릭 시 현재 열리는 전시/공연 목록을 보여주기 위함
-  const festivalOnly = allEvents.filter(e =>
+  // dup_of 가 있으면 출처만 다른 같은 행사(sources/_event_groups.py) → 지도·목록에는 대표만
+  const shownEvents = allEvents.filter(e => !e.dup_of);
+  const festivalOnly = shownEvents.filter(e =>
     e.category === "festival" && e.lat && e.lon
   );
-  const exhibPerfRaw = allEvents.filter(e =>
+  const exhibPerfRaw = shownEvents.filter(e =>
     ["exhibition", "performance"].includes(e.category) && e.lat && e.lon
   );
   const venueGroupsMap = new Map();
@@ -1333,17 +1460,20 @@ async function init() {
   window.__blogPosts = allBlogPosts;
 
   // Phase 3: 좌표 없는 행사도 시트에 노출하기 위해 카테고리 기반 전체 수집
-  const allEventPoi = allEvents.filter(e =>
+  const allEventPoi = shownEvents.filter(e =>
     ["festival", "exhibition", "performance"].includes(e.category)
   );
+  // 묶여서 숨은 행사의 옛 주소(/festival/<id>)·저장된 상세는 대표 행사로 / old links to hidden duplicates
+  const eventAlias = new Map(allEvents.filter(e => e.dup_of).map(e => [e.id, e.dup_of]));
 
   weatherIndex = buildWeatherIndex(weatherShort);
+  dailyWeather = buildDailyWeather(weatherDaily);
   const favArr = favorites?.favorites || [];
 
   // Phase D — AI 요약 fetch (Gemini 2.5 Flash 매일 갱신, 미존재 시 무시)
   window.__aiSummary = await fetchJson("./data/ai-summary.json").catch(() => null);
 
-  window.__data = { manifest, places, weatherShort, beaches, courses, favorites: favArr, festivalEvents: allFestivalEvents, blogMarkers: allBlogMarkers, allEventPoi };
+  window.__data = { manifest, places, weatherShort, beaches, courses, favorites: favArr, festivalEvents: allFestivalEvents, blogMarkers: allBlogMarkers, allEventPoi, eventAlias };
 
   renderMarkers(places, beaches, allFestivalEvents, allBlogMarkers, favArr);
 
@@ -2002,8 +2132,10 @@ function renderBlogFeed() {
 }
 
 // P3 — 월간 내러티브 Hero (Faroe 스타일): 이번 달 부산 이야기 1건 큐레이션
+// 시정 공고·모집 글은 나들이 이야기가 아니다 ("… 설계공모", "의견수렴", "서포터즈 모집") / civic notices are not stories
+const _NOTICE_POST_RE = /의견\s*수렴|설계\s*공모|공모|모집|채용|입찰|공고|설문|간담회|보고회|위원회|업무협약|점검|통제/;
 function renderNarrativeHero() {
-  const posts = window.__blogPosts || [];
+  const posts = (window.__blogPosts || []).filter(p => !_NOTICE_POST_RE.test(p.title || ""));
   if (!posts.length) return "";
   const now = new Date();
   const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
@@ -2028,6 +2160,8 @@ function renderNarrativeHero() {
 const _BOOKING_KEYWORDS = /예매|티켓팅|티켓 ?오픈|사전 ?예약|사전 ?신청|신청기간|접수기간|선착|예약 필수|예약필수|선예매|티켓 예매|예매하기|예매처/;
 function _bookingRequired(p) {
   if (p.booking_required === 1 || p.booking_required === true) return true;
+  // 0 = 예약이 필요 없다고 확인된 행사(무료 야외 축제 등) → 본문 낱말로 뒤집지 않는다. null 만 낱말로 짐작.
+  if (p.booking_required === 0 || p.booking_required === false) return false;
   const blob = `${p.title || ""} ${p.description || ""} ${p.url || ""}`;
   return _BOOKING_KEYWORDS.test(blob);
 }
@@ -2066,6 +2200,11 @@ function _bookingCategoryGroup(p) {
   return { key: "other", label: "기타 사전 예약", icon: "ph-calendar-check", short: "기타" };
 }
 
+const _DOW = ["일", "월", "화", "수", "목", "금", "토"];
+// Date → "12/27(일)"
+function _mdw(d) {
+  return `${d.getMonth() + 1}/${d.getDate()}(${_DOW[d.getDay()]})`;
+}
 // 로컬 날짜 → "YYYY-MM-DD" (toISOString 은 UTC 라 KST 자정 전후로 하루 밀림)
 // Local date → "YYYY-MM-DD" (toISOString is UTC and shifts the day around KST midnight)
 function _localIso(d) {
@@ -2223,7 +2362,12 @@ function renderAiPickCard(target, events = [], targets = []) {
   const seg = ai[segKey];
   if (!seg || !seg.summary) return "";
   const tag = _relDayLabel(target);
-  const wx = ai.weather?.[segKey];
+  // 날씨는 생성 때 적어 둔 글자 대신 지금 예보 파일에서 (상단 요약과 같은 값) / same forecast as the date badge
+  const wxDays = dailyWeather ? _targetDates(target).map(d => dailyWeather[_localIso(d)]).filter(Boolean) : [];
+  const wx = wxDays.map(d => {
+    const w = _dayWeatherParts(d);
+    return `${wxDays.length > 1 ? `${_DOW[parseDate(d.date).getDay()]} ` : ""}${w.label} ${w.temp}`.trim();
+  }).join(", ");
   // 오늘 생성분이 아니면 생성일을 밝힌다 (매일 수집이 하루 실패해도 어제 요약이 그대로 남는다)
   const now = new Date();
   const todayIso = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;
@@ -2254,7 +2398,7 @@ function renderAiPickCard(target, events = [], targets = []) {
           ${c.note ? `<p class="ai-course-note">${escape(c.note)}</p>` : ""}
         </details>`).join("");
   return `<article class="ai-pick" aria-label="AI ${escape(tag)}의 부산 추천">
-    <div class="ai-pick-label">${icon("ph-robot")}<span>AI Pick · ${escape(tag)}의 부산${wx ? ` · ${escape(wx)}` : ""}${staleNote}</span></div>
+    <div class="ai-pick-label">${icon("ph-robot")}<span>AI Pick · ${escape(tag)}의 부산${wx ? ` · ${escape(wx)}${_weatherCreditHTML(wxDays)}` : ""}${staleNote}</span></div>
     <p class="ai-pick-summary">${escape(summary)}</p>
     ${alertText ? `<p class="ai-pick-alert">${icon("ph-warning-circle")}<span>${escape(alertText)}</span></p>` : ""}
     ${picksHTML ? `<h3 class="ai-group-title">볼거리</h3>
@@ -2395,10 +2539,71 @@ function _weightedSampleNoReplace(items, weights, k, rng) {
   return out;
 }
 
+// ───────── 쉬는 날 판정 ─────────
+// 비짓부산·부산푸디의 휴무 글자("일, 월요일 휴무", "1, 3주 일요일", "격주 월요일", "토, 일요일 운영")와
+// 영업시간 속 요일("월-금 : …", "*수요일 휴무")을 읽어 그날 여는지 본다. 명절 휴무는 날짜가 해마다 달라 판정하지 않는다.
+// Returns "closed" | "maybe" (every-other-week etc.) | "open" for the given date.
+const _DAY_LIST_RE = /(?<![가-힣0-9])[월화수목금토일](?:요일)?(?:\s*[,·/]\s*[월화수목금토일](?:요일)?)*(?![가-힣])/g;
+function _closedOn(p, date) {
+  const dow = _DOW[date.getDay()];
+  const nth = Math.ceil(date.getDate() / 7);
+  const isLast = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 7).getMonth() !== date.getMonth();
+  const holiday = p.holiday || "", hours = p.hours || "";
+  let verdict = "open";
+  // "휴무" 글: 휴무 칸 전체 + 영업시간 칸의 "*… 휴무" 부분
+  const closedTexts = [holiday, ...(hours.match(/[^*\n()]*휴무/g) || [])];
+  for (const text of closedTexts) {
+    const onlyOpen = /운영|영업/.test(text) && !/휴무/.test(text);   // "토, 일요일 운영" = 그날만 연다
+    const listed = [...text.matchAll(_DAY_LIST_RE)].filter(m => m[0].includes("요일"));
+    if (onlyOpen) {
+      if (listed.length && !/격주/.test(text)) {
+        if (!listed.some(m => m[0].replace(/요일/g, "").includes(dow))) return "closed";
+      } else if (listed.some(m => m[0].replace(/요일/g, "").includes(dow))) verdict = "maybe";
+      continue;
+    }
+    for (const m of listed) {
+      if (!m[0].replace(/요일/g, "").includes(dow)) continue;
+      const before = text.slice(0, m.index), after = text.slice(m.index + m[0].length);
+      // 바로 앞의 몇째 주 목록: "1, 3주", "2,4번째", "1.3째주", "첫째,셋째", "두 번째, 네 번째", "마지막 주"
+      const weeks = /(?:(?:\d|첫|두|둘|세|셋|네|넷|마지막)\s*(?:번째|째)?\s*주?\s*째?\s*[,.·]?\s*)+$/.exec(before)?.[0] || "";
+      if (/격주\s*$/.test(before) || /^\s*격주/.test(after) || /한\s*번\s*$|비\s*정기/.test(before + after)) verdict = "maybe";
+      else if (/[주째]/.test(weeks)) {
+        const nths = [...weeks.matchAll(/\d|첫|두|둘|세|셋|네|넷|마지막/g)].map(([w]) =>
+          w === "마지막" ? (isLast ? nth : 0) : Number(w) || { 첫: 1, 두: 2, 둘: 2, 세: 3, 셋: 3, 네: 4, 넷: 4 }[w]);
+        if (nths.includes(nth)) return "closed";
+      } else return "closed";
+    }
+    const day = /(\d{1,2})월\s*(\d{1,2})일/.exec(text);   // "1월 1일 휴무"
+    if (day && Number(day[1]) === date.getMonth() + 1 && Number(day[2]) === date.getDate()) return "closed";
+  }
+  // 영업시간에 요일이 적혀 있는데 그날이 없으면 쉬는 날 ("월-금 : 11:00-20:00 토요일 : 11:00-17:00" → 일요일 휴무)
+  if (!/매일|평일|주말|공휴일/.test(hours)) {
+    const open = new Set();
+    const order = "월화수목금토일";
+    for (const m of hours.matchAll(/([월화수목금토일])(?:요일)?\s*[-~–]\s*([월화수목금토일])(?:요일)?(?![가-힣])/g)) {
+      for (let i = order.indexOf(m[1]); ; i = (i + 1) % 7) { open.add(order[i]); if (order[i] === m[2]) break; }
+    }
+    if (open.size) {
+      // "토요일 : …", "일 : …", "수,토 11:00…"
+      for (const m of hours.matchAll(/(?<![가-힣])([월화수목금토일])(?:요일)?(?=\s*[:：,\d])/g)) open.add(m[1]);
+      // 휴무 칸이 "연중무휴"면 두 칸이 서로 어긋난다 → 단정하지 않는다
+      if (!open.has(dow)) return /연중\s*무휴/.test(holiday) ? "maybe" : "closed";
+    }
+  }
+  return verdict;
+}
+// 고른 날짜(토요일이면 이틀) 기준 안내 글자. 전부 쉬면 null(추천에서 뺀다), 다 열면 "".
+function _closedNoteFor(p, target) {
+  const days = _targetDates(target).map(d => [d, _closedOn(p, d)]);
+  if (days.every(([, v]) => v === "closed")) return null;
+  return days.filter(([, v]) => v !== "open")
+    .map(([d, v]) => `${_DOW[d.getDay()]}요일 ${v === "closed" ? "휴무" : "휴무일 수 있음"}`).join(", ");
+}
+
 // 🔥 인기 맛집·카페 — 날짜 시드 가중 로테이션 (v3.8)
 // 기존: 점수 상위 10개 고정(매일 동일) → 변경: 품질 풀(상위 ~50) 중 매일 가중 표집해 10개.
 // 점수 높을수록 자주 노출되되 날짜마다 조합이 바뀜 → 같은 화면도 매일 신선.
-function _popularFoodPool(limit = 10) {
+function _popularFoodPool(limit = 10, target = new Date()) {
   const places = window.__data?.places?.places || [];
   // naver_local(네이버 '신상' 검색 후보)은 제외 — 언급 수가 가게명 블로그 검색 총건수라 짧은 이름이
   // 엉뚱한 글로 부풀어(2관=영화관 2관 265만, 스테이트=힐스테이트 22만) 점수 상한 95를 독차지했다.
@@ -2406,6 +2611,8 @@ function _popularFoodPool(limit = 10) {
   let ranked = places
     .filter(p => (p.category === "food" || p.category === "cafe") && (p.popularity_score || 0) > 0
       && p.source !== "naver_local")
+    .map(p => ({ ...p, _closedNote: _closedNoteFor(p, target) }))
+    .filter(p => p._closedNote !== null)   // 고른 날(주말이면 이틀 모두) 쉬는 곳은 추천하지 않는다
     .sort((a, b) => (b.popularity_score || 0) - (a.popularity_score || 0));
   // 제목+구 중복 제거(높은 점수 유지) — 같은 지점이 두 번 노출되는 것 방지.
   const seen = new Set();
@@ -2429,7 +2636,7 @@ function _popularFoodPool(limit = 10) {
 }
 
 function _popularEventsPool(target, limit = 10) {
-  const events = window.__data?.allEventPoi || [];
+  const events = (window.__data?.allEventPoi || []).filter(e => !_tooOldForChild(e));
   const t = new Date(target.getFullYear(), target.getMonth(), target.getDate());
   const weekEnd = new Date(t);
   weekEnd.setDate(weekEnd.getDate() + 7);
@@ -2452,8 +2659,11 @@ function _popularEventsPool(target, limit = 10) {
     });
     pool = future;
   }
+  // 고른 날(토요일이면 주말)에 열리는 것 → 가족에게 맞는 것 → 점수 순
   return pool
-    .sort((a, b) => (b.popularity_score || 0) - (a.popularity_score || 0))
+    .sort((a, b) => _inTargetWindow(b, target) - _inTargetWindow(a, target)
+      || _isFamilyEvent(b) - _isFamilyEvent(a)
+      || (b.popularity_score || 0) - (a.popularity_score || 0))
     .slice(0, limit);
 }
 
@@ -2465,17 +2675,13 @@ function _popularItemHTML(p, idx, kind) {
     ? (p.menu ? `${icon("ph-fork-knife")} ${escape(p.menu.split(/[,/]|￦|₩/)[0].trim().slice(0, 18))}` : `${icon(catIcon)} ${cat.label || ""}`)
     : (p.start ? `${(p.start || "").slice(5)}${p.end && p.end !== p.start ? "~" + (p.end || "").slice(5) : ""}` : (p.venue || ""));
   const sub = kind === "food"
-    ? (p.gugun ? escape(p.gugun) : "")
-    : (p.venue ? escape(p.venue) : "");
+    ? [p._closedNote, p.gugun].filter(Boolean).map(escape).join(" · ")
+    : [p.min_age != null ? _ageLabel(p) : "", _venueText(p)].filter(Boolean).map(escape).join(" · ");
   const thumb = p.image
     ? `<img class="popular-thumb" src="${escape(p.image)}" loading="lazy" onerror="this.style.display='none'" alt="">`
     : `<div class="popular-thumb popular-thumb-empty">${icon(catIcon)}</div>`;
-  // 스토리/히스토리 — excerpt(story_excerpt) > description, 30자 미만은 카테고리 텍스트라 noise → 생략.
-  // 블로그 발췌(excerpt)는 가게명으로 검색한 아무 글이라 다른 가게·행사 이야기가 섞인다 →
-  // 발췌에 가게명이 들어 있을 때만 쓰고, 아니면 공식 설명(description)으로.
-  const nameKey = (p.title || "").replace(/\([^)]*\)|\s/g, "");
-  const excerptOk = p.excerpt && nameKey && p.excerpt.replace(/\s/g, "").includes(nameKey);
-  const story = ((excerptOk ? p.excerpt : "") || p.description || "").trim();
+  // 스토리/히스토리 — 30자 미만은 카테고리 텍스트라 noise → 생략
+  const story = _storyText(p);
   const storyHTML = story.length >= 30
     ? `<div class="popular-story">${escape(story.slice(0, 90))}${story.length > 90 ? "…" : ""}</div>`
     : "";
@@ -2600,7 +2806,21 @@ const _FAMILY_RE = /어린이|키즈|아이와|아이랑|가족|유아|동화|�
 const _B2B_RE = /산업전|전시회|EXPO|Expo|엑스포|기자재|수출|바이어|비즈니스|컨퍼런스|포럼|박람회/;
 // 일반 관람객 대상 박람회(게임쇼·먹거리·공예)는 감산하지 않는다
 const _CONSUMER_SHOW_RE = /게임|지스타|식품|푸드|주류|와인|공예/;
+// 같이 갈 아이의 나이(만). 관람연령(min_age)이 이보다 높은 공연은 추천하지 않는다.
+const CHILD_AGE = 9;
+function _tooOldForChild(p) {
+  return p.min_age != null && p.min_age > CHILD_AGE;
+}
+// 관람연령 한 마디. 공연인데 모르면 '미확인' — 모르는 것을 '제한 없음'처럼 보이게 하지 않는다.
+// Unknown is said out loud for shows; it never means "no limit".
+function _ageLabel(p) {
+  if (p.min_age == null) return p.category === "performance" ? "관람연령 미확인" : "";
+  return p.min_age === 0 ? "전체 관람" : `만 ${p.min_age}세 이상`;
+}
+// 수집 때 판정해 둔 값(sources/_family.py)이 있으면 그것, 없으면(옛 JSON) 제목 낱말로
 function _isFamilyEvent(p) {
+  if (_tooOldForChild(p)) return false;
+  if (typeof p.family === "boolean") return p.family;
   return _FAMILY_RE.test(`${p.title || ""} ${(p.hero_tags || []).join(" ")}`);
 }
 function _isTradeEvent(p) {
@@ -2608,8 +2828,9 @@ function _isTradeEvent(p) {
   const t = p.title || "";
   return p.category === "festival" && !_isFamilyEvent(p) && !_CONSUMER_SHOW_RE.test(t) && _B2B_RE.test(t);
 }
+// +3: 제목의 "페스티벌"·"국제" 낱말이 주는 가산(+2, export_json)보다 커야 아이 공연이 실내악 페스티벌보다 앞선다
 function _familyPriority(p) {
-  return (p.priority ?? 0) + (_isFamilyEvent(p) ? 2 : 0) - (_isTradeEvent(p) ? 3 : 0);
+  return (p.priority ?? 0) + (_isFamilyEvent(p) ? 3 : 0) - (_isTradeEvent(p) ? 3 : 0);
 }
 
 // 행사 기간 [start, end||start] 이 대상 날짜와 겹치는가. 대상이 토요일이면 토~일 이틀을 본다.
@@ -2697,10 +2918,12 @@ function renderTodayHighlights(target) {
     if (kind === "active") active.push({ ...poi, _k: "active" });
     else if (kind === "upcoming") upcoming.push({ ...poi, _k: "upcoming" });
   }
-  // Hero 통합 정렬: ① 대상 날짜(토요일이면 토~일)에 열리는 행사 먼저 → ② 장기 행사 한복판은 뒤로
+  // Hero 통합 정렬: ⓪ 관람연령이 아이보다 높은 공연은 맨 뒤 → ① 대상 날짜(토요일이면 토~일)에 열리는 행사 먼저 → ② 장기 행사 한복판은 뒤로
   // → ③ 가족 보정 priority DESC → ④ 같으면 짧은 행사가 장기 행사(개막·막바지)보다 앞
   // → ⑤ 종료일 ASC (곧 끝나는 것 우선), 같으면 시작일 ASC → 중복 행사 제거
   const combined = _dedupeEvents([...active, ...upcoming].sort((a, b) => {
+    const oa = _tooOldForChild(a), ob = _tooOldForChild(b);
+    if (oa !== ob) return oa ? 1 : -1;
     const wa = _inTargetWindow(a, target), wb = _inTargetWindow(b, target);
     if (wa !== wb) return wa ? -1 : 1;
     const la = _longRunPhase(a, target), lb = _longRunPhase(b, target);
@@ -2711,8 +2934,8 @@ function renderTodayHighlights(target) {
     return (a.end || a.start || "").localeCompare(b.end || b.start || "")
       || (a.start || "").localeCompare(b.start || "");
   }));
-  const hero = combined.slice(0, 5);
-  const tail = combined.slice(5);
+  const hero = combined.slice(0, 5).filter(p => !_tooOldForChild(p));   // 맨 뒤로 밀렸으므로 앞에서부터 이어진다
+  const tail = combined.slice(hero.length);
 
   // 사전 예약 — D-7 (urgent) + D-30 (full) 두 단계.
   // 기준일은 target(기본 토요일)이 아닌 실제 오늘 — 목·금 저녁에 주말을 계획할 때도
@@ -2742,25 +2965,24 @@ function renderTodayHighlights(target) {
     <div class="hh-sub">${escape(heroSub)} · 추천 ${combined.length}건${reservations.length ? ` · ${icon("ph-calendar-check")} 사전예약 ${reservations.length}` : ""}</div>
   </div>`;
 
-  // ⓪ 상단 긴급 알림 — D-7 이내 실제 마감 먼저, 그다음 시작일 기준 + 오늘 발매 (중복 제거)
+  // ⓪ 상단 긴급 알림 — D-7 이내 실제 마감 + 오늘 발매 (중복 제거)
   // 각 항목은 <button> 이라 탭·키보드(Tab/Enter)로 상세 열기 가능 (클릭 연결은 아래 .urg-item)
   // Each item is a <button> so it opens the detail on tap or keyboard (wired via .urg-item below).
   let urgentAlertHTML = "";
-  const urgentList = _urgentBookingList(reservationsUrgent, opensToday);
+  // 실제 마감일이 확인된 것만 '마감' 상자에 — 시작일은 마감이 아니다(그건 아래 '사전 예약'에 있다)
+  // Only confirmed deadlines here; start dates are not deadlines and stay in the reservation section.
+  const urgentList = _urgentBookingList(reservationsUrgent.filter(x => x.refKind === "마감"), opensToday);
   if (urgentList.length || opensToday.length) {
     const itemHTML = ({ poi, idx, daysTo, refKind }) => {
       const grp = _bookingCategoryGroup(poi);
       const dLabel = daysTo === 0 ? "오늘" : `D-${daysTo}`;
       return `<li><button type="button" class="urg-item" data-idx="${idx}"><strong>${dLabel}</strong> <span class="urg-cat">${iconLabeled(grp.icon, grp.short)}</span> ${escape(poi.title.slice(0, 40))} <span class="urg-kind">${refKind}</span></button></li>`;
     };
-    // 줄 순서: 실제 마감 → 오늘 발매 → 시작일 기준. booking_opens_at 은 시작일에서 거꾸로 잡은 추정치가
-    // 많아서, 추정 발매 줄이 진짜 마감 줄 위에 오지 않게 한다. 상한은 그대로 (상위 5 + 발매 최대 3).
-    // Row order: real deadlines → opens today → start-date rows (opens dates are often estimates).
+    // 예매 시작일은 연례 축제 캘린더로 어림한 값이 많다(booking_opens_estimated) → 그때는 '예상'이라고 쓴다
     const top = urgentList.slice(0, 5);
-    const deadlineHTML = top.filter(r => r.refKind === "마감").map(itemHTML).join("");
-    const startHTML = top.filter(r => r.refKind !== "마감").map(itemHTML).join("");
+    const deadlineHTML = top.map(itemHTML).join("");
     const opensHTML = opensToday.slice(0, 3).map(p =>
-      `<li class="urg-opens"><button type="button" class="urg-item" data-idx="${combined.indexOf(p)}"><strong>${icon("ph-sparkle")} 오늘 발매</strong> ${escape(p.title.slice(0, 40))}</button></li>`
+      `<li class="urg-opens"><button type="button" class="urg-item" data-idx="${combined.indexOf(p)}"><strong>${icon("ph-sparkle")} ${p.booking_opens_estimated ? "예매 시작 예상" : "오늘 발매"}</strong> ${escape(p.title.slice(0, 40))}</button></li>`
     ).join("");
     // 5건 밖의 나머지는 D-7 풀(reservationsUrgent) → D-30 풀(reservations)의 부분집합이라 아래 '사전 예약' 섹션에 전부 있다.
     // 그 섹션으로 이동하는 버튼(클릭 연결은 아래, 바로가기 칩과 같은 scrollIntoView). 섹션이 없으면 버튼도 없다.
@@ -2771,7 +2993,7 @@ function renderTodayHighlights(target) {
       : "";
     urgentAlertHTML = `<div class="urgent-alert">
       <div class="urg-title">${icon("ph-siren")}<span>이번주 마감·발매 ${urgentList.length + opensToday.length}건</span></div>
-      <ul class="urg-list">${deadlineHTML}${opensHTML}${startHTML}</ul>
+      <ul class="urg-list">${deadlineHTML}${opensHTML}</ul>
       ${urgMoreHTML}
     </div>`;
   }
@@ -2797,13 +3019,13 @@ function renderTodayHighlights(target) {
   }
 
   // ③ 🔥 인기 맛집 TOP 10 (popularity_score 기반)
-  const popularFood = _popularFoodPool(10);
+  const popularFood = _popularFoodPool(10, target);
   const _foodPoolSize = (window.__data?.places?.places || [])
     .filter(p => (p.category === "food" || p.category === "cafe") && (p.popularity_score || 0) > 0).length;
   const popularFoodHTML = popularFood.length >= 3
     ? `<div class="highlight-section popular-section" data-nav="맛집" data-nav-icon="ph-fire">
         <div class="hs-title">${icon("ph-fire")}<span>오늘의 인기 맛집·카페 ${popularFood.length}곳</span></div>
-        <div class="hs-note">${icon("ph-arrows-clockwise")} 매일 새로 추천 · 부산 전역 ${_foodPoolSize}곳 중 · 네이버 블로그 언급 수 + 평점 기반</div>
+        <div class="hs-note">${icon("ph-arrows-clockwise")} 매일 새로 추천 · 부산 전역 ${_foodPoolSize}곳 중 · 네이버 블로그 언급 수 + 평점 기반 · ${target.getDay() === 6 ? "주말 이틀 다" : "이 날"} 쉬는 곳은 뺐어요</div>
         <div class="popular-grid">${popularFood.map((p, i) => _popularItemHTML(p, i, "food")).join("")}</div>
       </div>`
     : "";
@@ -2813,7 +3035,7 @@ function renderTodayHighlights(target) {
   const popularEventsHTML = popularEvents.length >= 2
     ? `<div class="highlight-section popular-section popular-events" data-nav="공연·전시" data-nav-icon="ph-mask-happy">
         <div class="hs-title">${icon("ph-mask-happy")}<span>이번주 공연·전시 TOP ${popularEvents.length}</span></div>
-        <div class="hs-note">부산 메이저 venue 중심 · ${popularEvents.some(e => parseDate(e.start) && parseDate(e.start) >= new Date(target.getFullYear(), target.getMonth(), target.getDate() + 7)) ? "다가오는 3개월 포함" : "이번주 진행 중"}</div>
+        <div class="hs-note">주요 공연장·미술관 중심 · 관람연령이 안 보이는 공연은 예매 전에 확인하세요 · ${popularEvents.some(e => parseDate(e.start) && parseDate(e.start) >= new Date(target.getFullYear(), target.getMonth(), target.getDate() + 7)) ? "다가오는 3개월 포함" : "이번주 진행 중"}</div>
         <div class="popular-grid">${popularEvents.map((p, i) => _popularItemHTML(p, i, "event")).join("")}</div>
       </div>`
     : "";
@@ -2852,14 +3074,14 @@ function renderTodayHighlights(target) {
       const expanded = key !== "performance"; // 공연은 기본 접힘 (사용자 결정: 축제 위주)
       return `<details class="reservation-group" ${expanded ? "open" : ""}>
         <summary>${icon(grp.icon)} ${grp.label} · ${items.length}건</summary>
-        <div class="chip-list">${items.map(({ poi, idx, daysTo }) =>
-          reservationChipHTML(poi, idx, daysTo)
+        <div class="chip-list">${items.map(({ poi, idx, daysTo, refKind }) =>
+          reservationChipHTML(poi, idx, daysTo, refKind)
         ).join("")}</div>
       </details>`;
     }).join("");
     reservationHTML = `<div class="highlight-section reservation-section" data-nav="예약" data-nav-icon="ph-calendar-check">
       <div class="hs-title">${icon("ph-calendar-check")}<span>사전 예약 권장 · D-30 이내 ${reservations.length}건</span></div>
-      <div class="hs-note">축제 우선 표시. 공연은 접힌 상태 (인터파크 등 자체 알림 권장).</div>
+      <div class="hs-note">D-숫자는 시작일까지 남은 날 — 마감일이 확인된 것만 '마감'으로 적습니다. 공연은 접혀 있어요.</div>
       ${groupHTML}
     </div>`;
   }
@@ -3104,31 +3326,35 @@ function renderTodayHighlights(target) {
   }
 }
 
+// 행사 배지 — 실제 날짜로 쓴다: "12/26(토) 하루" / "12/27(일) 시작" / "1/10까지" / "오늘 종료".
+// 전엔 고른 날짜(토요일)에서 센 "D-1" 이라 목요일에 보면 하루 뒤로 읽혔다.
+// Real dates instead of D-x counted from the selected day (which misread on Thu/Fri).
 function _dBadge(p, target) {
-  // D-x 배지 문자열. active 는 "진행중 · ~종료일", upcoming 은 "D-x"
   const start = parseDate(p.start);
   const end = parseDate(p.end) || start;
   if (!start) return "";
-  const t = new Date(target.getFullYear(), target.getMonth(), target.getDate());
-  const MS = 86400000;
+  const todayIso = _localIso(new Date());
+  if (+start === +end) return _localIso(start) === todayIso ? "오늘 하루" : `${_mdw(start)} 하루`;
   if (p._k === "active") {
-    if (!end) return "진행중";
-    const daysLeft = Math.max(0, Math.round((end - t) / MS));
-    return daysLeft === 0 ? "오늘 종료" : `진행중 · D-${daysLeft}`;
+    return _localIso(end) === todayIso ? "오늘 종료" : `${end.getMonth() + 1}/${end.getDate()}까지`;
   }
-  const daysTo = Math.max(0, Math.round((start - t) / MS));
-  return daysTo === 0 ? "오늘 시작" : `D-${daysTo}`;
+  return _localIso(start) === todayIso ? "오늘 시작" : `${_mdw(start)} 시작`;
 }
 
 function heroCardHTML(p, idx, target) {
   const img = p.image;
   const tags = (p.hero_tags || []).slice(0, 2);
-  const familyTag = _isFamilyEvent(p) ? `<span class="hc-tag hc-tag-family">${icon("ph-users-three")} 가족</span>` : "";
-  const tagHTML = tags.length || familyTag
-    ? `<div class="hc-tags">${familyTag}${tags.map(t => `<span class="hc-tag">${escape(t)}</span>`).join("")}</div>`
+  const age = _ageLabel(p);
+  // 관람연령을 모르는 공연에는 '가족' 이라고 쓰지 않는다 (KOPIS 가 아동 공연으로 분류한 것은 예외)
+  // Don't call a show family-friendly when its age limit is unknown, unless KOPIS files it under children's shows.
+  const familyKnown = p.category !== "performance" || p.min_age != null || p.for_kids;
+  const familyTag = familyKnown && _isFamilyEvent(p) ? `<span class="hc-tag hc-tag-family">${icon("ph-users-three")} 가족</span>` : "";
+  const ageTag = age ? `<span class="hc-tag">${escape(age)}</span>` : "";
+  const tagHTML = tags.length || familyTag || ageTag
+    ? `<div class="hc-tags">${familyTag}${ageTag}${tags.map(t => `<span class="hc-tag">${escape(t)}</span>`).join("")}</div>`
     : "";
   const dBadge = _dBadge(p, target);
-  const venue = p.venue || p.address || "";
+  const venue = _venueText(p) || p.address || "";
   const start = (p.start || "").slice(5);
   const end = (p.end || "").slice(5);
   const dateRange = start && end && end !== start ? `${start}~${end}`
@@ -3145,7 +3371,7 @@ function heroCardHTML(p, idx, target) {
     <div class="hc-body">
       ${tagHTML}
       <h3 class="hc-title">${escape(p.title || "(제목 없음)")}</h3>
-      <div class="hc-meta">${escape(dateRange)}${venue ? " · " + escape(venue) : ""}</div>
+      <div class="hc-meta">${[dateRange, p.showtimes || p.hours, venue].filter(Boolean).map(x => escape(String(x).slice(0, 60))).join(" · ")}</div>
     </div>
   </button>`;
 }
@@ -3174,10 +3400,10 @@ function chipHTML(p, idx, target) {
 }
 
 // Phase C — D-30 마일스톤 색상 차별화 (D-7 빨강 / D-14 주황 / D-30 마젠타)
-function reservationChipHTML(p, idx, daysTo) {
+function reservationChipHTML(p, idx, daysTo, refKind) {
   const mile = daysTo <= 7 ? "d-7" : daysTo <= 14 ? "d-14" : "d-30";
   return `<button class="chip chip-reservation chip-${mile}" data-idx="${idx}">
-    <span class="chip-d chip-d-${mile}">${daysTo === 0 ? "오늘" : `D-${daysTo}`}</span>
+    <span class="chip-d chip-d-${mile}">${daysTo === 0 ? "오늘" : `D-${daysTo}`}${refKind === "마감" ? " 마감" : ""}</span>
     <span class="chip-title">${escape(p.title || "(제목 없음)")}</span>
   </button>`;
 }
@@ -3186,28 +3412,12 @@ function reservationChipHTML(p, idx, daysTo) {
 function renderDateBadge(target, active, upcoming) {
   const $badge = document.getElementById("date-badge");
   if (!$badge) return;
-  const days = ["일", "월", "화", "수", "목", "금", "토"];
-  const label = `${target.getMonth() + 1}/${target.getDate()} (${days[target.getDay()]})`;
+  const label = `${target.getMonth() + 1}/${target.getDate()} (${_DOW[target.getDay()]})`;
 
-  // 부산 중심 격자 대표 날씨: 97_74 우선 (해운대권), 없으면 첫 셀
-  let f = null;
-  if (weatherIndex) {
-    const key = weatherIndex["97_74"] ? "97_74" : Object.keys(weatherIndex)[0];
-    if (key) {
-      const [nx, ny] = key.split("_").map(Number);
-      f = nearestForecast(nx, ny, target);
-    }
-  }
   const parts = [`<span class="db-date">${icon("ph-calendar-blank")} ${escape(label)}</span>`];
-  if (f) {
-    // 날씨 아이콘은 글자 없이 뜻을 전하므로 role=img + aria-label (강수가 있으면 강수, 없으면 하늘 상태 1개)
-    const wxBits = [];
-    const w = weatherIcon(f);
-    if (w) wxBits.push(iconLabeled(w.icon, w.label));
-    if (f.tmp !== undefined && f.tmp !== null) wxBits.push(`${Math.round(f.tmp)}°`);
-    if (f.pop !== undefined && f.pop !== null && f.pop > 0) wxBits.push(`${iconLabeled("ph-drop", "강수확률")}${f.pop}%`);
-    if (wxBits.length) parts.push(`<span class="db-sep">·</span><span class="db-weather">${wxBits.join(" ")}</span>`);
-  }
+  // 날씨 아이콘은 글자 없이 뜻을 전하므로 role=img + aria-label
+  const wx = _badgeWeatherHTML(target);
+  if (wx) parts.push(`<span class="db-sep">·</span><span class="db-weather">${wx}</span>`);
   const month = String(target.getMonth() + 1).padStart(2, "0");
   const season = (window.__seasonal?.months || {})[month];
   const seasonCount = season
@@ -3231,9 +3441,9 @@ function openCustomDatePicker(chipBtn) {
   const input = document.createElement("input");
   input.type = "date";
   const t = new Date();
-  input.min = t.toISOString().slice(0, 10);
+  input.min = _localIso(t);   // toISOString 은 UTC 라 오전 9시 전엔 어제가 된다
   const max = new Date(t); max.setDate(t.getDate() + 10);
-  input.max = max.toISOString().slice(0, 10);
+  input.max = _localIso(max);
   input.className = "date-picker-input";   // 위치·모양은 style.css (.date-picker-input)
   input.setAttribute("aria-label", "날짜 선택");
   document.body.appendChild(input);

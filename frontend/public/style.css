@@ -293,6 +293,16 @@ i.ph { display: inline-block; vertical-align: -0.125em; flex: none; }
    icons already separate the parts; hiding '·' avoids a dangling dot when the line wraps */
 .date-badge .db-sep { display: none; }
 .date-badge i.ph { color: var(--text-3); }
+.db-day + .db-day { margin-left: var(--sp-2); }
+/* 예보 출처 링크(CC BY 4.0 이라 값 옆에 필요) — 작게, 주변 글자색 그대로 / forecast credit, quiet */
+.wx-src {
+  color: inherit;
+  font-size: var(--fs-caption);
+  font-weight: 400;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  opacity: .75;
+}
 
 /* 3-3. 시트 — 상단바 아래 ~ 탭바 위. 높이는 내용과 무관하게 고정 / Sheet: fixed height between top bar and tab bar */
 #sheet {

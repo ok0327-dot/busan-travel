@@ -1,7 +1,7 @@
 """관람연령 문구 해석 (sources/_age.py) — 9세 아이가 들어갈 수 있는 공연인지 가르는 값."""
 import unittest
 
-from sources._age import find_age_text, parse_min_age
+from sources._age import age_from_title, find_age_text, parse_min_age
 
 
 class ParseMinAge(unittest.TestCase):
@@ -28,6 +28,13 @@ class FindAgeText(unittest.TestCase):
     def test_only_labelled_phrases(self):
         self.assertEqual(find_age_text("관람연령 : 8세 이상\n요금 3만원"), "8세 이상")
         self.assertIsNone(find_age_text("초등학생 이상 자녀를 둔 부모를 위한 강연"))
+
+    def test_adult_mark_in_title(self):
+        self.assertEqual(parse_min_age(age_from_title("최현우 19+I")), 19)
+        self.assertEqual(parse_min_age(age_from_title("심야 콘서트 [19금]")), 19)
+        for title in ("2019+ 기획전", "12월 19금요일 음악회", "제19회 부산국제매직페스티벌", "성인영어강좌"):
+            with self.subTest(title=title):
+                self.assertIsNone(age_from_title(title))
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ import re
 import sqlite3
 from datetime import date
 
-from sources._age import find_age_text, parse_min_age
+from sources._age import age_from_title, find_age_text, parse_min_age
 from sources._booking_calendar import calendar_entry, estimated_opens_at, is_estimated_start, needs_booking
 from sources._booking_extractor import enrich_booking
 from sources._kma_grid import latlon_to_grid
@@ -171,7 +171,7 @@ def _fill_age(conn: sqlite3.Connection) -> int:
         "WHERE min_age IS NULL AND category IN ('festival','performance','exhibition')"
     ).fetchall():
         text = next((t for kw, t, _src in _AGE_FIXES if kw in (r["title"] or "")), None) \
-            or find_age_text(r["description"])
+            or find_age_text(r["description"]) or age_from_title(r["title"])
         if text and (age := parse_min_age(text)) is not None:
             conn.execute("UPDATE events SET min_age=?, age_text=? WHERE id=?", (age, text, r["id"]))
             n += 1
