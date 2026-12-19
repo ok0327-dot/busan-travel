@@ -76,6 +76,21 @@ class GroupTest(unittest.TestCase):
         self.assertEqual(dup, {1: None, 2: 1})
         self.assertEqual((by[1]["min_age"], by[1]["age_text"]), (12, "만 12세 이상"))
 
+    def test_kopis_representative_covers_the_rest_whatever_is_filled(self):
+        """설명이 채워진 짧은 일정이 먼저 정렬돼도, 나중 일정이 시작하기 전부터 한 건으로 보인다 (코덱스 지적)."""
+        show = dict(source="kopis", category="performance", title="지금 우리는", venue="가온아트홀")
+        short = dict(id=1, start="2026-11-05", end="2026-12-27", description="설명", lat=35.1, image="x.jpg", **show)
+        long = dict(id=2, start="2026-10-15", end="2026-12-27", **show)
+        later = dict(id=3, start="2026-11-20", end="2027-01-03", **show)
+        for today, events, main in (
+            (date(2026, 10, 20), (short, long), 2), (date(2026, 12, 20), (short, long), 2),
+            (date(2026, 12, 20), (long, later), 3),   # 남은 기간만 보면 늦게 끝나는 쪽이 덮는다
+        ):
+            with self.subTest(today=today, main=main):
+                rows = [dict(x) for x in events]
+                self.assertEqual(mark_duplicates(rows, today), 1)
+                self.assertEqual({x.get("dup_of") for x in rows}, {None, main})
+
     def test_kopis_runs_that_are_not_the_same_stay_apart(self):
         show = dict(category="performance")
         dup, _ = self.group(

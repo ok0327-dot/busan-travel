@@ -56,7 +56,11 @@ def _real_venue(e: dict) -> bool:
 
 def _rank(e: dict) -> tuple:
     filled = sum(bool(x) for x in (_real_venue(e), e.get("lat"), e.get("description"), e.get("hours"), e.get("image")))
-    return (_source_rank(e), filled, -int(e.get("id") or 0))
+    # KOPIS 끼리는 늦게 끝나고 일찍 시작하는 쪽이 대표 — 그래야 되풀이 등록의 남은 기간을 덮는다(_same_kopis_run)
+    span = ("", 0)
+    if e.get("source") == "kopis" and (p := _period(e)):
+        span = (p[1], -int(re.sub(r"\D", "", p[0]) or 0))
+    return (_source_rank(e), span, filled, -int(e.get("id") or 0))
 
 
 def _venue_core(e: dict) -> str:
