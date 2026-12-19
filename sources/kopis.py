@@ -35,6 +35,9 @@ MAX_PAGES = 10
 TIME_BUDGET_S = 240      # 상세까지 다 못 받아도 여기서 멈춘다(받은 것만 저장)
 
 session = HTTPSession(SOURCE, timeout=20, rate_limit_s=0.15, retries=1)
+# 프로그램용 공식 API 라 브라우저인 척할 필요가 없다. 다만 기본 이름(python-requests)은 400 'Request Blocked' 로
+# 막힌다 → 평범한 프로그램 이름을 쓴다 (2026-12-20 GitHub 해외 러너·국내 PC 모두 200 확인)
+session.s.headers.update({"User-Agent": "event-collector/1.0", "Accept": "application/xml"})
 
 _TITLE_REGION_RE = re.compile(r"\s*\[부산[^\]]*\]\s*$")
 
