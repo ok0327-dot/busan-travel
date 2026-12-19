@@ -38,6 +38,10 @@ jobs:
     # 정기 실행은 이제 전체수집 1일 1회뿐이므로 상한은 전체수집 기준으로 잡는다.
     # 45분 = 관측된 최장 정상런(28분)보다 넉넉하고 hang(99분+)은 확실히 자른다.
     timeout-minutes: 45
+    # 러너 시계는 UTC 라 date.today() 가 KST 09시까지 '어제'다 → 끝난 행사가 하루 더 남고 예보 날짜가 밀렸다.
+    # (date -u 를 쓰는 스텝과 UTC 로 적는 generated_at 은 영향 없음) / date.today() = KST date
+    env:
+      TZ: Asia/Seoul
 
     steps:
       - name: Checkout
@@ -119,6 +123,8 @@ jobs:
           DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
           NAVER_CLIENT_ID: ${{ secrets.NAVER_CLIENT_ID }}
           NAVER_CLIENT_SECRET: ${{ secrets.NAVER_CLIENT_SECRET }}
+          # 공연예술통합전산망(kopis.or.kr) — 없으면 sources/kopis.py 가 건너뛴다
+          KOPIS_API_KEY: ${{ secrets.KOPIS_API_KEY }}
         run: python main.py
 
       # P1-4 — RSS 신규 글 자동 라벨/좌표 (audit 2026-04-25)
@@ -206,6 +212,15 @@ jobs:
           DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
         run: python -m sources.weather_kma_mid
 
+      # 기상청이 러너에서 안 열리는 날의 대비책 — 키 없음, 1회 호출. 화면은 날짜마다 기상청 예보를 먼저 쓴다
+      # (sources/_weather_daily.py). CC BY 4.0: 화면이 값 옆에 출처 링크를 붙인다.
+      - name: Open-Meteo daily weather (fallback)
+        id: open_meteo
+        if: steps.mode.outputs.mode != 'events-only'
+        timeout-minutes: 2
+        continue-on-error: true
+        run: python -m sources.weather_open_meteo
+
       - name: Air quality
         id: air
         if: steps.mode.outputs.mode != 'events-only'
@@ -231,10 +246,11 @@ jobs:
           echo "-> scope=$SCOPE"
           python scripts/export_json.py --scope "$SCOPE"
 
-      # 부산 근교(경남 areaCode=36 + 경주 35/sigungu=2) 축제 → nearby-festivals.json.
+      # 부산 근교(경남·울산·경주) 축제 → nearby-festivals.json. 0건이면 어제 파일을 남기고 exit 1 → 실패 이슈.
       # 부산 이벤트 DB 와 독립 (TourAPI searchFestival2 직접 호출). weather-only 는 스킵.
       # continue-on-error: 근교 수집 실패가 부산 핵심 데이터 push 를 막지 않음 (nice-to-have).
       - name: Nearby festivals (경남·경주)
+        id: nearby
         if: steps.mode.outputs.mode != 'weather-only'
         continue-on-error: true
         timeout-minutes: 5
@@ -257,6 +273,7 @@ jobs:
       # 차단하면 안 됨. Gemini 429 (geocode 와 quota 공유) 빈발 → continue-on-error.
       # 실패해도 ai-summary.json 만 stale, 다음 cron 자동 회복.
       - name: AI summary (Gemini 2.5 Flash, 매일만)
+        id: ai
         if: steps.mode.outputs.mode == 'all'
         continue-on-error: true
         timeout-minutes: 5
@@ -331,16 +348,23 @@ jobs:
 
       # continue-on-error 선택 단계 중 실패·시간초과한 것을 모은다. 그런 스텝은 실패해도 failure() 가
       # false 라, 이게 없으면 날씨가 통째로 비어도 조용히 묻힌다 / otherwise continue-on-error hides them.
+      # 스텝은 성공했는데 0건·멈춤인 소스, 예보가 빈 날도 함께 본다(scripts/check_health.py).
       - name: Collect degraded optional steps
         id: degraded
         if: always()
+        env:
+          MODE: ${{ steps.mode.outputs.mode }}
+          KOPIS_KEY_SET: ${{ secrets.KOPIS_API_KEY != '' }}
         run: |
           D=""
           for pair in "beach=${{ steps.beach.outcome }}" "kma_short=${{ steps.kma_short.outcome }}" \
-                      "kma_mid=${{ steps.kma_mid.outcome }}" "air=${{ steps.air.outcome }}"; do
+                      "kma_mid=${{ steps.kma_mid.outcome }}" "open_meteo=${{ steps.open_meteo.outcome }}" \
+                      "air=${{ steps.air.outcome }}" "nearby=${{ steps.nearby.outcome }}" "ai=${{ steps.ai.outcome }}"; do
             case "${pair#*=}" in failure|cancelled) D="$D $pair" ;; esac
           done
           D="${D# }"
+          H=$(python scripts/check_health.py || true)
+          if [ -n "$H" ]; then D="${D:+$D · }$H"; fi
           echo "list=$D" >> "$GITHUB_OUTPUT"
           if [ -n "$D" ]; then echo "::warning::선택 단계 실패·시간초과 (수집·내보내기·백업은 계속됨): $D"; fi
 
@@ -352,30 +376,34 @@ jobs:
         if: (failure() || steps.degraded.outputs.list != '') && github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEGRADED: ${{ steps.degraded.outputs.list || '선택 단계 이상 없음' }}
         run: |
           MODE="${{ steps.mode.outputs.mode }}"
           DAY=$(date -u +'%Y-%m-%d')
           if [ "${{ job.status }}" = "success" ]; then KIND="일부 실패"; else KIND="실패"; fi
           TITLE="[cron $KIND] $DAY · $MODE 모드"
-          # 동일 제목 open issue 가 있으면 skip
-          EXISTING=$(gh issue list --state open --search "in:title \"$DAY\" \"$MODE\"" --json number --jq 'length')
-          if [ "$EXISTING" -gt 0 ]; then
-            echo "duplicate issue exists ($EXISTING). skip"
+          RUN_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          # 같은 종류의 열린 이슈가 있으면 새로 열지 않고 댓글만 단다 — 날마다 새 이슈가 쌓여(2026-12 에 9건)
+          # 정작 새로 생긴 문제가 묻혔다 / one open issue per kind, later days become comments
+          EXISTING=$(gh issue list --state open --limit 100 --json number,title \
+            --jq "map(select(.title | startswith(\"[cron $KIND]\"))) | max_by(.number) | .number // empty")
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body "$DAY · $MODE 모드 · [run]($RUN_URL) — \`$DEGRADED\`"
             exit 0
           fi
           BODY="busan-travel collector workflow 실패. 점검 필요.
 
           - 실행 모드: \`$MODE\`
-          - 워크플로 run: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          - 워크플로 run: $RUN_URL
           - 트리거: \`${{ github.event_name }}\`
           - 시각: $(date -u +'%Y-%m-%dT%H:%M:%SZ')
-          - 실패·시간초과한 선택 단계: \`${{ steps.degraded.outputs.list || '없음' }}\`
+          - 실패·시간초과한 선택 단계, 멈춘 소스: \`$DEGRADED\`
 
           ## 점검 체크리스트
           - [ ] Run log 에서 어떤 step 이 실패했는지
           - [ ] 외부 API (data.go.kr, visitbusan, 다봄, naver) 다운/스키마 변경 여부
           - [ ] 로그에 \`[circuit] ... 차단\` 이 있으면 해외 러너에서 그 서버 연결 불가였던 날 (코드 결함 아님)
-          - [ ] DATA_GO_KR_KEY / NAVER_CLIENT_ID/SECRET / GEMINI_API_KEY 만료 여부
+          - [ ] DATA_GO_KR_KEY / NAVER_CLIENT_ID/SECRET / GEMINI_API_KEY / KOPIS_API_KEY 만료 여부
           - [ ] 수정 후 \`workflow_dispatch\` 로 재실행"
           # cron-failure label 미존재 시 issue create 가 fail 했던 사고 (4/30~5/3) 회피.
           gh issue create --title "$TITLE" --body "$BODY"
