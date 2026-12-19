@@ -67,6 +67,25 @@ class GroupTest(unittest.TestCase):
         )
         self.assertEqual(dup, {1: 2, 2: None})
 
+    def test_repeated_kopis_run_is_one_show_with_the_stricter_age(self):
+        show = dict(category="performance", venue="가온아트홀 [부산] (2관)")
+        dup, by = self.group(
+            e(1, "kopis", "지금 우리는", "2026-10-15", "2026-12-27", min_age=7, age_text="만 7세 이상", **show),
+            e(2, "kopis", "지금 우리는", "2026-11-05", "2026-12-27", min_age=12, age_text="만 12세 이상", **show),
+        )
+        self.assertEqual(dup, {1: None, 2: 1})
+        self.assertEqual((by[1]["min_age"], by[1]["age_text"]), (12, "만 12세 이상"))
+
+    def test_kopis_runs_that_are_not_the_same_stay_apart(self):
+        show = dict(category="performance")
+        dup, _ = self.group(
+            e(1, "kopis", "산타와 루돌프", "2026-12-25", venue="신세계 문화홀", **show),
+            e(2, "kopis", "산타와 루돌프", "2026-12-25", venue="해운대문화회관", **show),   # 다른 공연장
+            e(3, "kopis", "백설공주", "2026-12-26", venue="해운대문화회관", **show),
+            e(4, "kopis", "백설공주", "2027-01-03", venue="해운대문화회관", **show),        # 다른 날 재공연
+        )
+        self.assertEqual(set(dup.values()), {None})
+
 
 class RepairTest(unittest.TestCase):
     def setUp(self):

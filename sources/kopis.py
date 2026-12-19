@@ -57,6 +57,15 @@ def _iso(value: str | None) -> str | None:
     return "-".join(m.groups()) if m else None
 
 
+def _showtimes(value: str | None) -> str | None:
+    """'토요일 ~ 일요일(11:00,14:00), HOL(13:00)' → '토~일 11:00·14:00, 공휴일 13:00'."""
+    if not value:
+        return None
+    s = re.sub(r"([월화수목금토일])요일", r"\1", value.replace("HOL", "공휴일"))
+    s = re.sub(r"\s*~\s*", "~", s)
+    return re.sub(r"\s*\(([^()]*)\)", lambda m: " " + re.sub(r"\s*,\s*", "·", m.group(1).strip()), s)
+
+
 def _https(url: str | None) -> str | None:
     """포스터 주소는 http://www.kopis.or.kr/… 로 온다 → https 화면에서 막히지 않게 바꾼다."""
     if not url:
@@ -110,7 +119,7 @@ def parse_detail(db: ET.Element) -> Event:
         image_url=_https(_text(db, "poster")),
         description=story,
         price=_text(db, "pcseguidance"),
-        showtimes=_text(db, "dtguidance"),
+        showtimes=_showtimes(_text(db, "dtguidance")),
         runtime=_text(db, "prfruntime"),
         age_text=age_text,
         min_age=parse_min_age(age_text),

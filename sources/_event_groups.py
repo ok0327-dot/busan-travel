@@ -93,6 +93,17 @@ def _same_by_title(a: dict, b: dict) -> bool:
     return min(len(ca), len(cb)) >= 4 and (ca in cb or cb in ca)
 
 
+def _same_kopis_run(main: dict, other: dict, today_iso: str) -> bool:
+    """KOPIS 는 같은 공연을 예매 회차마다 따로 올리기도 한다('지금 우리는' 10/15~·11/5~) → 장소·제목이 같고
+    남은 기간을 대표가 덮으면 하나로 본다."""
+    return (
+        main.get("source") == other.get("source") == "kopis"
+        and bool(_venue_core(main)) and _venue_core(main) == _venue_core(other)
+        and _words(main.get("title")) == _words(other.get("title"))
+        and _overlap(_period(main), _period(other)) and _covers(main, other, today_iso)
+    )
+
+
 # 긴 축제 안의 짧은 특별 행사("진짜 산타를 찾아라!" 12/25 하루)는 그 자체로 볼거리라 축제에 묻지 않는다.
 # 교통 통제·안내 글만 축제에 묶는다 / short special events inside a long festival stay separate, notices don't.
 _NOTICE_RE = re.compile(r"안내|공지|통제|차\s*없는|주차|후기|현장\s*(?:모습|스케치)|개막식|SNS|인스타그램|모집|결과")
@@ -129,7 +140,7 @@ def mark_duplicates(events: list[dict], today: date) -> int:
     for e in live:
         main = next((
             m for m in mains
-            if _same_by_title(m, e) or (
+            if _same_by_title(m, e) or _same_kopis_run(m, e, today_iso) or (
                 series[id(e)] and series[id(e)] == series[id(m)]
                 and _overlap(_period(m), _period(e)) and _covers(m, e, today_iso) and not _is_special_day(m, e)
             )
@@ -144,6 +155,9 @@ def mark_duplicates(events: list[dict], today: date) -> int:
 
 
 def _fill(main: dict, other: dict) -> None:
+    # 같은 출처끼리 관람연령이 다르면 엄한 쪽 — 9세가 못 들어갈 수도 있는 공연을 추천하지 않게
+    if main.get("source") == other.get("source") and (other.get("min_age") or 0) > (main.get("min_age") or 0):
+        main["min_age"], main["age_text"] = other["min_age"], other.get("age_text")
     if not _real_venue(main) and _real_venue(other):
         main["venue"] = other["venue"]
     for k in _FILL_FIELDS:

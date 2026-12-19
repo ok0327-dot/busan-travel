@@ -3036,7 +3036,7 @@ function renderTodayHighlights(target) {
   const popularEventsHTML = popularEvents.length >= 2
     ? `<div class="highlight-section popular-section popular-events" data-nav="공연·전시" data-nav-icon="ph-mask-happy">
         <div class="hs-title">${icon("ph-mask-happy")}<span>이번주 공연·전시 TOP ${popularEvents.length}</span></div>
-        <div class="hs-note">주요 공연장·미술관 중심 · 관람연령이 안 보이는 공연은 예매 전에 확인하세요 · ${popularEvents.some(e => parseDate(e.start) && parseDate(e.start) >= new Date(target.getFullYear(), target.getMonth(), target.getDate() + 7)) ? "다가오는 3개월 포함" : "이번주 진행 중"}</div>
+        <div class="hs-note">주요 공연장·미술관 중심 · 관람연령이 안 보이는 공연은 예매 전에 확인하세요 · ${popularEvents.some(e => parseDate(e.start) && parseDate(e.start) >= new Date(target.getFullYear(), target.getMonth(), target.getDate() + 7)) ? "다가오는 3개월 포함" : "이번주 진행 중"}${window.__data?.allEventPoi?.some(e => e.source === "kopis") ? ` · 공연 정보 출처: ${escape(SOURCE_NAMES.kopis)}` : ""}</div>
         <div class="popular-grid">${popularEvents.map((p, i) => _popularItemHTML(p, i, "event")).join("")}</div>
       </div>`
     : "";

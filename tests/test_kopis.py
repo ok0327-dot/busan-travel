@@ -35,7 +35,7 @@ class ParseTest(unittest.TestCase):
         self.assertEqual((e.title, e.start_date, e.end_date), ("해밀턴", "2026-12-17", "2027-01-16"))
         self.assertEqual((e.min_age, e.age_text, e.for_kids), (12, "중학생 이상", 0))
         self.assertEqual((e.runtime, e.booking_url), ("2시간 40분", "https://nol.example/1"))
-        self.assertIn("19:30", e.showtimes)
+        self.assertEqual(e.showtimes, "화~금 19:30, 토 14:00·19:00")
         self.assertTrue(e.image_url.startswith("https://kopis.or.kr/"))
         self.assertIsNotNone(e.lat)
 
@@ -91,6 +91,17 @@ class FetchTest(unittest.TestCase):
 
     def test_key_is_masked_in_logs(self):
         self.assertNotIn("SECRET", redact("https://kopis.or.kr/openApi/restful/pblprfr?service=SECRET&rows=1"))
+
+
+
+class Showtimes(unittest.TestCase):
+    def test_compact_and_holiday_word(self):
+        for raw, want in (
+            ("토요일 ~ 일요일(11:00,13:30), HOL(13:00,15:00)", "토~일 11:00·13:30, 공휴일 13:00·15:00"),
+            ("일요일(14:00)", "일 14:00"), (None, None), ("", None),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(kopis._showtimes(raw), want)
 
 
 if __name__ == "__main__":
