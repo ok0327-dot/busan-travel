@@ -1,17 +1,20 @@
-"""한국관광공사 TourAPI 4.0 (data.go.kr 15101578) — searchFestival2, 부산 areaCode=6.
+"""한국관광공사 TourAPI 4.0 (data.go.kr 15101578) — searchFestival2, 부산(법정동 시도코드 26).
 
 전국 축제 DB 로 부산시 15063500 축제와 교차검증·확장.
 TourAPI 특이사항:
 - resultCode 가 "0000" (4자) — 일반 data.go.kr 의 "00" 과 다름
 - JSON 은 _type=json (resultType 아님)
 - MobileOS / MobileApp 필수
+- 지역은 lDongRegnCd(법정동 시도코드)로 고른다. 예전 areaCode 는 '미사용항목(삭제예정)'이 되어 새로 등록되는
+  축제에는 비어 있다 → 2026-12-04 부터 0건이었다 / areaCode is deprecated and empty on new items.
 """
 from __future__ import annotations
 
 import sys
-from datetime import date, timedelta
+from datetime import timedelta
 
 from sources._gov_api import call_api
+from sources._kst import today_kst
 from sources._parsers import busan_latlon
 from storage.db import Event
 
@@ -19,7 +22,7 @@ SOURCE = "tour_api"
 API_ID = "15101578"
 OP = "searchFestival2"
 MOBILE_APP = "busan-travel"
-BUSAN_AREA = "6"
+BUSAN_REGN = "26"  # lDongRegnCd
 OK_CODES = {"00", "0000"}  # TourAPI 는 0000
 
 
@@ -51,11 +54,11 @@ def _parse_item(raw: dict) -> Event:
 
 
 def fetch(max_pages: int = 10, page_size: int = 100, lookback_days: int = 365) -> list[Event]:
-    """과거 lookback_days 전부터 시작하는 부산(areaCode=6) 축제 전체.
+    """과거 lookback_days 전부터 시작하는 부산 축제 전체.
 
     1년 전부터 잡으면 진행 중 축제도 포함됨 (eventstartdate <= today <= eventenddate).
     """
-    start = (date.today() - timedelta(days=lookback_days)).strftime("%Y%m%d")
+    start = (today_kst() - timedelta(days=lookback_days)).strftime("%Y%m%d")
     events: list[Event] = []
     seen: set[str] = set()
     for page in range(1, max_pages + 1):
@@ -63,7 +66,7 @@ def fetch(max_pages: int = 10, page_size: int = 100, lookback_days: int = 365) -
             API_ID, OP,
             pageNo=page, numOfRows=page_size,
             MobileOS="ETC", MobileApp=MOBILE_APP, _type="json",
-            eventStartDate=start, areaCode=BUSAN_AREA,
+            eventStartDate=start, lDongRegnCd=BUSAN_REGN,
         )
         code = r["result_code"]
         if code == "PENDING":

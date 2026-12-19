@@ -3,7 +3,7 @@
 URL: https://www.busan.go.kr/moca/exhibition01 (현재 + 예정 + 상설 전시)
 detail: /moca/exhibition01/{id} → 전시시작일/전시종료일/전시장소/참여작가 라벨 파싱
 
-좌표는 sources/_venues.py 의 부산현대미술관 (35.1021, 128.9991) 사용.
+좌표는 sources/_venues.py 의 부산현대미술관 값 사용.
 """
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import re
 import sys
 
 from sources._adapter import HTTPSession, report
+from sources._venues import guess_venue_coords
 from storage.db import Event
 
 LIST_URL = "https://www.busan.go.kr/moca/exhibition01"
@@ -18,8 +19,8 @@ BASE = "https://www.busan.go.kr"
 SOURCE = "moca_busan"
 session = HTTPSession(SOURCE, rate_limit_s=0.3, timeout=25, retries=3)
 
-LAT, LON = 35.1021, 128.9991
 VENUE_NAME = "부산현대미술관"
+_, LAT, LON = guess_venue_coords(VENUE_NAME)
 ADDRESS = "부산광역시 사하구 낙동남로 1191"
 
 DATE_RE = re.compile(r"(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})")

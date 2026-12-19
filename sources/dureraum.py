@@ -13,6 +13,8 @@ import re
 from datetime import date
 
 from sources._adapter import HTTPSession, report
+from sources._kst import today_kst
+from sources._venues import guess_venue_coords
 from storage.db import Event
 
 LIST_URL = "https://www.dureraum.org/bcc/ccontents/cCaleList.do?rbsIdx=39"
@@ -24,13 +26,30 @@ session = HTTPSession(SOURCE, timeout=25, retries=3)
 # 기존엔 현재월만 긁어 ~6건뿐이었음 → 공연이 dabom 단일 소스에 95% 의존하던 문제 완화.
 MONTHS_AHEAD = 5
 
-LAT, LON = 35.1717, 129.1286
 VENUE_NAME = "영화의전당"  # _venues.is_major_venue 매칭용
+_, LAT, LON = guess_venue_coords(VENUE_NAME)
 ADDRESS = "부산광역시 해운대구 수영강변대로 120"
 
 CODE_RE = re.compile(r"contentsCode=([\w]+)")
 YM_RE = re.compile(r"(20\d{2})[.\s\-/]+(\d{1,2})")
+_TIMES_RE = re.compile(r"\d{1,2}[:;]\d{2}")
 TIME_PREFIX_RE = re.compile(r"^[\d;:\s,~ㅣ월화수목금토일토요일\|\(\)앙코르]+")
+
+
+def _leading_times(raw_text: str) -> list[str]:
+    """a.text 맨 앞의 시각들. '14:0018:00제44회…' → ['14:00', '18:00'] (제목 속 시각은 안 센다)."""
+    m = re.match(r"^(?:\s*\d{1,2}[:;]\d{2})+", raw_text)
+    return [t.replace(";", ":").zfill(5) for t in _TIMES_RE.findall(m.group(0))] if m else []
+
+
+def format_showtimes(times_by_day: dict[str, list[str]], limit: int = 8) -> str | None:
+    """{'2026-12-26': ['19:00']} → '12.26(토) 19:00'."""
+    parts = []
+    for day in sorted(times_by_day):
+        if times_by_day[day]:
+            d = date.fromisoformat(day)
+            parts.append(f"{d.month}.{d.day}({'월화수목금토일'[d.weekday()]}) {'·'.join(sorted(set(times_by_day[day])))}")
+    return ", ".join(parts[:limit]) or None
 
 
 def _clean_title(raw_text: str) -> str:
@@ -49,7 +68,7 @@ def fetch() -> list[Event]:
     # 날짜를 매기므로 param→표시월 오프셋과 무관하게 self-consistent.
     by_code: dict[str, dict] = {}
     pages_ok = 0
-    base = today = date.today()
+    base = today = today_kst()
     for offset in range(0, MONTHS_AHEAD + 1):
         # 목표 표시월 = 현재월 + offset
         idx = (base.year * 12 + base.month - 1) + offset
@@ -69,6 +88,7 @@ def fetch() -> list[Event]:
             cur = by_code.get(code)
             if cur:
                 cur["days"].update(rec["days"])
+                cur["times"].update(rec["times"])
                 if len(rec["title"]) > len(cur["title"]):
                     cur["title"] = rec["title"]
             else:
@@ -93,6 +113,7 @@ def fetch() -> list[Event]:
             url=f"https://www.dureraum.org/bcc/ccontents/view.do?rbsIdx=40&contentsCode={code}",
             lat=LAT,
             lon=LON,
+            showtimes=format_showtimes({d: t for d, t in rec["times"].items() if d >= today_iso}),
             trust_tier="S",
             raw={"code": code, "days": days},
         ))
@@ -100,7 +121,7 @@ def fetch() -> list[Event]:
 
 
 def _parse_calendar_page(soup) -> dict[str, dict] | None:
-    """캘린더 한 페이지(한 달) → {contentsCode: {title, days}}.
+    """캘린더 한 페이지(한 달) → {contentsCode: {title, days, times}}.
 
     year/month 는 페이지가 자체 표기한 'YYYY.MM' 에서 추출(셀 day 와 동일 페이지 기준).
     YM 미발견 시 None.
@@ -131,17 +152,19 @@ def _parse_calendar_page(soup) -> dict[str, dict] | None:
             continue
         date_iso = f"{year:04d}-{month:02d}-{day:02d}"
 
-        title = _clean_title(a.get_text(strip=True))
+        raw_text = a.get_text(strip=True)
+        title = _clean_title(raw_text)
         if not title or len(title) < 3:
             continue
 
         rec = by_code.get(code)
         if rec:
             rec["days"].add(date_iso)
+            rec["times"].setdefault(date_iso, []).extend(_leading_times(raw_text))
             if len(title) > len(rec["title"]):
                 rec["title"] = title
         else:
-            by_code[code] = {"title": title, "days": {date_iso}}
+            by_code[code] = {"title": title, "days": {date_iso}, "times": {date_iso: _leading_times(raw_text)}}
     return by_code
 
 

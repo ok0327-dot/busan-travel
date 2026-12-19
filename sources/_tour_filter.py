@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Iterable, Literal
 
 Decision = Literal["keep", "minor", "drop"]
@@ -47,6 +48,7 @@ TRUSTED_SOURCE_PREFIXES: tuple[str, ...] = (
     "vb_",        # VisitBusan.net 큐레이션
     "tour_api",   # 한국관광공사 API
     "gov_",       # 정부 공공데이터 (해수욕장·안내소 등)
+    "kopis",      # 공연예술통합전산망 — 줄거리에 '선거'·'예산' 같은 말이 있어도 공연이다
 )
 
 # Naver 크롤 계열은 엄격 필터 대상 (DROP_SOURCES 제외)
@@ -183,6 +185,18 @@ def _get(obj: Any, key: str, default: Any = None) -> Any:
 # ─────────────────────────────────────────────────────────────────────
 # 5) Public API
 # ─────────────────────────────────────────────────────────────────────
+# 공연장 내부 일정 — 영화의전당 달력은 '무대,조명 점검'·'무대 셋업'·'무대보수공사'도 공연처럼 싣는다
+_VENUE_MAINTENANCE_RE = re.compile(
+    r"(?:무대|조명|음향|객석|시설|극장)[\s,·/]*(?:[가-힣]{1,4}[\s,·/]*){0,2}(?:점검|셋업|셋팅|세팅|보수|공사|설치|철수)"
+    r"|^\s*(?:휴관|대관\s*(?:준비|없음)?|정기\s*점검)\s*$"
+)
+
+
+def is_venue_maintenance(title: str | None) -> bool:
+    """공연이 아니라 공연장 내부 작업 일정인가."""
+    return bool(_VENUE_MAINTENANCE_RE.search(title or ""))
+
+
 def is_tour_relevant(title: str | None, description: str | None = None) -> bool:
     """네거티브 키워드 적중 시 False. 적중 안 하면 True."""
     blob = f"{title or ''} {description or ''}"
@@ -263,6 +277,10 @@ def classify_event(event: Any) -> Decision:
 
     title = _get(event, "title", "")
     description = _get(event, "description", "")
+
+    # B-1) 공연장 점검·공사 일정은 공연이 아니다
+    if category == "performance" and is_venue_maintenance(title):
+        return "drop"
 
     # C) 네거티브 키워드 필터 (Trusted 소스는 적용 X — 공식 카테고리 신뢰)
     if not is_trusted and not is_tour_relevant(title, description):

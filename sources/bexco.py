@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 import sys
 from datetime import date
+from urllib.parse import urljoin
 
 from sources._adapter import HTTPSession, report
 from storage.db import Event
@@ -23,7 +24,7 @@ LIST_URL = BASE + "/kor/CMS/EventScheduleMgr/list.do"
 # 행사는 날짜 오름차순(진행중/임박 먼저) → 앞쪽 몇 페이지면 향후 행사 충분히 커버.
 MAX_PAGES = 6
 # 벡스코 좌표 (해운대 우동)
-LAT, LON = 35.1693, 129.1342
+LAT, LON = 35.1692, 129.1363
 ADDRESS = "부산광역시 해운대구 APEC로 55"
 NOIMG = "event_noimg"
 
@@ -105,7 +106,9 @@ def _fetch_page(page: int) -> list[Event]:
                 img = BASE + img
 
         href = a.get("href", "")
-        detail = (BASE + "/kor/CMS/EventScheduleMgr/" + href.lstrip("/")) if "view.do" in href else None
+        # href 는 "view.do?…" 일 때도, 이미 "/kor/CMS/…/view.do?…" 일 때도 있다 → 목록 주소 기준으로 합친다
+        # (전엔 무조건 앞에 붙여 경로가 두 번 들어가 모든 벡스코 링크가 404 였다)
+        detail = urljoin(LIST_URL, href) if "view.do" in href else None
         status_el = li.select_one(".day")
         status = status_el.get_text(strip=True) if status_el else None
 
