@@ -3355,6 +3355,7 @@ function heroCardHTML(p, idx, target) {
     : "";
   const dBadge = _dBadge(p, target);
   const venue = _venueText(p) || p.address || "";
+  const times = p.showtimes || p.hours;
   const start = (p.start || "").slice(5);
   const end = (p.end || "").slice(5);
   const dateRange = start && end && end !== start ? `${start}~${end}`
@@ -3371,7 +3372,8 @@ function heroCardHTML(p, idx, target) {
     <div class="hc-body">
       ${tagHTML}
       <h3 class="hc-title">${escape(p.title || "(제목 없음)")}</h3>
-      <div class="hc-meta">${[dateRange, p.showtimes || p.hours, venue].filter(Boolean).map(x => escape(String(x).slice(0, 60))).join(" · ")}</div>
+      <div class="hc-meta">${escape(dateRange)}${venue ? " · " + escape(venue) : ""}</div>
+      ${times ? `<div class="hc-meta">${icon("ph-clock")} ${escape(String(times).slice(0, 60))}</div>` : ""}
     </div>
   </button>`;
 }

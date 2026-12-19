@@ -301,6 +301,7 @@ i.ph { display: inline-block; vertical-align: -0.125em; flex: none; }
   font-weight: 400;
   text-decoration-thickness: 1px;
   text-underline-offset: 2px;
+  white-space: nowrap;
   opacity: .75;
 }
 
