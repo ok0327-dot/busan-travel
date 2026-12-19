@@ -1,0 +1,22 @@
+name: probe overseas reachability (temporary)
+on:
+  push:
+    branches: [probe-overseas-2026-12]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      TZ: Asia/Seoul
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12', cache: pip, cache-dependency-path: requirements.txt }
+      - run: pip install -q -r requirements.txt
+      - name: probe
+        env:
+          DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
+          KOPIS_API_KEY: ${{ secrets.KOPIS_API_KEY }}
+        run: python .github/probe.py
