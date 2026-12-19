@@ -5,8 +5,9 @@
   beaches.json         해수욕장 (수질 정보 포함, 명소로 병합 렌더)
   events-YYYY-MM.json  월별 이벤트 (축제/공연, start_date 기준)
   events-ongoing.json  이번 달 이전 시작 + 아직 진행 중인 행사 (월별 파일 로드 범위 밖 보완)
-  weather-short.json   단기예보 (모든 격자 × 3시간 간격)
-  weather-mid.json     중기예보 (부산 단일, D+3~D+10)
+  weather-short.json   단기예보 (모든 격자, 오늘(KST) 이후만)
+  weather-daily.json   부산 하루 단위 예보 (단기 → 중기 → Open-Meteo, 날짜마다 하나) — 화면 배지·상세·AI 공용
+  weather-mid.json     중기예보 (부산 단일, 오늘 이후)
   air-quality.json     대기질 측정소별 최신값
   manifest.json        version, generated_at, counts
 """
@@ -26,12 +27,18 @@ DB_PATH = ROOT / "data" / "events.db"
 OUT_DIR = ROOT / "frontend" / "public" / "data"
 
 sys.path.insert(0, str(ROOT))
+from sources._booking_calendar import estimated_opens_at  # noqa: E402
+from sources._event_groups import mark_duplicates  # noqa: E402
 from sources._tour_filter import (  # noqa: E402
     importance_score,
+    is_venue_maintenance,
     SCALE_POSITIVE_KEYWORDS,
     NEGATIVE_KEYWORDS as TOUR_NEGATIVE_KEYWORDS,
 )
+from sources._kst import today_kst  # noqa: E402
 from sources._venues import is_major_venue  # noqa: E402
+from sources._weather_daily import build_daily  # noqa: E402
+from storage.db import connect  # noqa: E402
 
 # P1-7 (audit 2026-04-25): cross-source dedup — busan_* + vb_* 페어 외에도
 # naver_local 과 visitbusan 의 같은 POI 가 title 길이/suffix 차이로 escape 하던 위험.
@@ -198,6 +205,9 @@ def _jsonable(row: sqlite3.Row) -> dict:
         blog_priority = priority + BLOG_SOURCE_WEIGHTS.get(row["source"], 0)
 
     popularity_score = compute_popularity(row, priority=priority)
+    opens_at = _col(row, "booking_opens_at")
+    opens_estimated = bool(
+        opens_at and cat == "festival" and opens_at == estimated_opens_at(row["title"], row["start_date"]))
     return {
         "id": row["id"],
         "source": row["source"],
@@ -225,7 +235,16 @@ def _jsonable(row: sqlite3.Row) -> dict:
         "price": _col(row, "price"),
         "booking_required": _col(row, "booking_required"),
         "booking_deadline": _col(row, "booking_deadline"),
-        "booking_opens_at": _col(row, "booking_opens_at"),
+        "booking_opens_at": opens_at,
+        # 캘린더로 어림한 예매 시작일(시작일 − N일)인가 — 화면은 '예상' 이라고 밝힌다
+        "booking_opens_estimated": opens_estimated or None,
+        "booking_url": _col(row, "booking_url"),
+        # 공연 상세 (KOPIS·영화의전당) — min_age None 은 '제한 없음'이 아니라 모름
+        "min_age": _col(row, "min_age"),
+        "age_text": _col(row, "age_text"),
+        "showtimes": _col(row, "showtimes"),
+        "runtime": _col(row, "runtime"),
+        "for_kids": _col(row, "for_kids"),
         # VisitBusan enrichment
         "rating": _col(row, "rating"),
         "views": _col(row, "view_count"),
@@ -380,7 +399,6 @@ def export_courses(conn: sqlite3.Connection) -> int:
 # started 2+ months ago but are still running were never loaded. This small file carries them; ids overlap
 # with the previous-month shard on purpose (month-rollover safety) and the frontend dedupes by id.
 ONGOING_CATEGORIES = ("festival", "exhibition", "performance")  # 프론트 allEventPoi 와 동일
-KST = timezone(timedelta(hours=9))
 
 
 def select_ongoing_events(events, today: date) -> list[dict]:
@@ -419,7 +437,7 @@ def export_events(conn: sqlite3.Connection) -> tuple[dict[str, int], int]:
 
     P3 노이즈 정리: end_date 가 today-14일 이전인 종료 행사는 export 에서 제외.
     """
-    expired_cutoff = (date.today() - timedelta(days=14)).isoformat()
+    expired_cutoff = (today_kst() - timedelta(days=14)).isoformat()
     by_month: dict[str, list] = defaultdict(list)
     blog_kept = blog_dropped = 0
     minor_dropped = 0
@@ -444,14 +462,20 @@ def export_events(conn: sqlite3.Connection) -> tuple[dict[str, int], int]:
         if cat in ("exhibition", "performance") and not is_major_venue(row.get("venue")):
             minor_dropped += 1
             continue
+        # 공연장 점검·공사 일정 — 이제 수집 때 거르지만 이미 저장된 것도 싣지 않는다
+        if cat == "performance" and is_venue_maintenance(row["title"]):
+            minor_dropped += 1
+            continue
         if cat == "blog_post":
             blog_kept += 1
-        if row["start"] and len(row["start"]) >= 7:
-            key = row["start"][:7]  # YYYY-MM
-        else:
-            key = "undated"
-        by_month[key].append(row)
         kept_rows.append(row)
+    # 출처가 다른 같은 행사는 대표 하나만 화면에 나간다(나머지에 dup_of) — 나눠 담기 전에 묶어야
+    # 월별 파일과 진행 중 파일이 같은 결과를 싣는다
+    n_dup = mark_duplicates(kept_rows, today_kst())
+    print(f"[dup] 같은 행사로 묶음={n_dup}")
+    for row in kept_rows:
+        key = row["start"][:7] if row["start"] and len(row["start"]) >= 7 else "undated"  # YYYY-MM
+        by_month[key].append(row)
     print(f"[blog filter] kept={blog_kept} dropped={blog_dropped}")
     print(f"[venue filter] exhibition/performance minor dropped={minor_dropped}")
     print(f"[expired filter] end_date<{expired_cutoff} dropped={expired_dropped}")
@@ -464,23 +488,29 @@ def export_events(conn: sqlite3.Connection) -> tuple[dict[str, int], int]:
         )
         result[key] = len(rows)
     # 진행 중 보조 파일은 0건이어도 매번 덮어쓴다 (어제 내용이 남아 끝난 행사가 계속 보이지 않게)
-    today_kst = datetime.now(KST).date()
-    ongoing = select_ongoing_events(kept_rows, today_kst)
+    today = today_kst()
+    ongoing = select_ongoing_events(kept_rows, today)
     (OUT_DIR / "events-ongoing.json").write_text(
-        json.dumps({"count": len(ongoing), "as_of": today_kst.isoformat(), "events": ongoing},
+        json.dumps({"count": len(ongoing), "as_of": today.isoformat(), "events": ongoing},
                    ensure_ascii=False, separators=(",", ":")),
         encoding="utf-8",
     )
-    print(f"[ongoing] start<{today_kst.replace(day=1)} & end>={today_kst} → {len(ongoing)}")
+    print(f"[ongoing] start<{today.replace(day=1)} & end>={today} → {len(ongoing)}")
     return result, len(ongoing)
 
 
-def export_weather_short(conn: sqlite3.Connection) -> int:
-    """격자별 시간순 예보 그룹."""
+def export_weather_short(conn: sqlite3.Connection, today: date | None = None) -> int:
+    """격자별 시간순 예보 그룹 — 오늘(KST) 이후만.
+
+    예전엔 조건이 없어 4월부터의 지난 예보를 전부 실었다(2026-12-17 실측 16MB, 하루 ~60KB 씩 증가 —
+    Cloudflare 파일 하나 상한 25MiB). 화면은 오늘 이후만 쓴다. / Past forecasts are never shown.
+    """
+    since = f"{today or today_kst():%Y%m%d}T00:00"
     by_cell: dict[str, list] = defaultdict(list)
     for r in conn.execute(
         "SELECT nx, ny, fcst_ts, tmp, pty, sky, pop, reh, wsd FROM weather_fcst "
-        "WHERE source='short' ORDER BY nx, ny, fcst_ts"
+        "WHERE source='short' AND fcst_ts >= ? ORDER BY nx, ny, fcst_ts",
+        (since,),
     ):
         key = f"{r[0]}_{r[1]}"
         by_cell[key].append({
@@ -494,15 +524,25 @@ def export_weather_short(conn: sqlite3.Connection) -> int:
     return sum(len(v) for v in by_cell.values())
 
 
-def export_weather_mid(conn: sqlite3.Connection) -> int:
-    # KMA 중기예보 응답이 D+3/D+4 일부 항목을 누락 (단기예보 cover 영역).
-    # tmp 가 None 인 row 는 라이브 차트에 빈 칸으로 보이니 export 시 skip.
-    # (단기예보가 D+0~D+3 까지 cover 하므로 weather-short 가 그 영역 보강.)
+def export_weather_daily(conn: sqlite3.Connection, today: date | None = None) -> int:
+    """부산 하루 단위 예보. 예보가 없는 날짜는 싣지 않는다 → 화면은 '예보 없음'."""
+    days = build_daily(conn, today or today_kst())
+    (OUT_DIR / "weather-daily.json").write_text(
+        json.dumps({"count": len(days), "days": days}, ensure_ascii=False, separators=(",", ":")),
+        encoding="utf-8",
+    )
+    return len(days)
+
+
+def export_weather_mid(conn: sqlite3.Connection, today: date | None = None) -> int:
+    # 중기예보 응답은 D+3·D+4 를 비워 준다(단기예보 영역) — tmp 없는 row 는 싣지 않는다.
+    since = f"{today or today_kst():%Y%m%d}T00:00"
     rows = [
         {"ts": r[0], "tmp": r[1], "pty": r[2], "sky": r[3], "pop": r[4]}
         for r in conn.execute(
             "SELECT fcst_ts, tmp, pty, sky, pop FROM weather_fcst "
-            "WHERE source='mid' AND tmp IS NOT NULL ORDER BY fcst_ts"
+            "WHERE source='mid' AND tmp IS NOT NULL AND fcst_ts >= ? ORDER BY fcst_ts",
+            (since,),
         )
     ]
     (OUT_DIR / "weather-mid.json").write_text(
@@ -592,8 +632,7 @@ def main():
     args = parser.parse_args()
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
+    conn = connect(DB_PATH)  # 새 칸(migration)까지 맞춘 연결 / applies schema migrations
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
     # 기존 manifest 읽기 (부분 빌드 시 머지용)
@@ -619,6 +658,7 @@ def main():
     if args.scope in ("all", "weather"):
         counts["weather_short_rows"] = export_weather_short(conn)
         counts["weather_mid_rows"] = export_weather_mid(conn)
+        counts["weather_daily_days"] = export_weather_daily(conn)
         counts["air_quality_rows"] = export_air_quality(conn)
 
     manifest = {

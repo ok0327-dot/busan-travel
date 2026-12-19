@@ -5,7 +5,8 @@
   - HIGH: 외부 예매 도메인 OR 명확한 행위 동사 ("사전예약", "신청기간", "예매하기") OR
           정적 booking_calendar 매칭 → `booking_required=1`
   - 텍스트만 매치 ("선착순", "유료") 는 booking_required 안 채움 (UI 노이즈 회피)
-- **booking_deadline / booking_opens_at** 자동 추출 (날짜 정규식 + start_date fallback)
+- **booking_deadline / booking_opens_at** 본문에 적힌 날짜만 추출. 없으면 비워 둔다.
+  (2026-12 까지는 '시작일 − N일'을 마감일로 채워 "예매 마감 D-1" 이 전부 가짜였다 — 85건 중 85건)
 - **booking_url** 외부 예매 도메인 자동 추출
 
 호출처 / Usage:
@@ -15,7 +16,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, timedelta
+from datetime import date
 from typing import Any
 
 # ─────────────────────────────────────────────────────────────────────
@@ -81,21 +82,12 @@ _OPENS_CONTEXT = re.compile(
 )
 
 # ─────────────────────────────────────────────────────────────────────
-# 5) 카테고리별 fallback deadline offset (start_date 부터 역산)
-# ─────────────────────────────────────────────────────────────────────
-FALLBACK_DEADLINE_DAYS: dict[str, int] = {
-    "festival": 30,      # 축제는 보통 1개월 전부터 사전 예약
-    "performance": 1,    # 공연은 당일 매진 가능 → 전날까지 예매
-    "exhibition": 7,     # 전시는 일주일 전 추천 (도슨트 등)
-}
-
-# ─────────────────────────────────────────────────────────────────────
-# 6) Source 기반 booking 휴리스틱
-#    공식 공연장/전시장 source 이면 거의 항상 사전 예매 필요
+# 5) Source 기반 booking 휴리스틱
+#    공연장 source 의 공연은 거의 항상 예매가 필요하다. 미술관 전시는 예약 없이 들어가는 경우가 많아
+#    본문에 예약 안내가 있을 때만 켠다(2026-12: 두 미술관 전시 전부에 '예약' 표시가 붙던 것을 뺐다).
 # ─────────────────────────────────────────────────────────────────────
 BOOKING_REQUIRED_SOURCES: dict[str, set[str]] = {
-    "performance": {"dabom", "dureraum", "festivalbusan"},
-    "exhibition":  {"art_busan", "moca_busan"},
+    "performance": {"dabom", "dureraum", "festivalbusan", "kopis"},
     # festival 은 케이스별로 다양 → 정적 캘린더로 처리
 }
 
@@ -231,6 +223,7 @@ def enrich_booking(ev: Any, *, anchor: date | None = None) -> bool:
     source_match = (
         cat in BOOKING_REQUIRED_SOURCES
         and source in BOOKING_REQUIRED_SOURCES[cat]
+        and "무료" not in (getattr(ev, "price", None) or "")  # KOPIS '전석 무료' 공연
     )
 
     # 3) HIGH 신뢰도 판정 = 외부도메인 OR 키워드 OR source 매칭
@@ -252,19 +245,6 @@ def enrich_booking(ev: Any, *, anchor: date | None = None) -> bool:
             ddl = _extract_deadline(blob, anchor)
             if ddl:
                 ev.booking_deadline = ddl
-            else:
-                # fallback: start_date - N일 (카테고리별)
-                start = getattr(ev, "start_date", None)
-                cat = getattr(ev, "category", None)
-                offset = FALLBACK_DEADLINE_DAYS.get(cat or "", 0)
-                if start and offset:
-                    try:
-                        sd = date.fromisoformat(start[:10])
-                        ddl_date = sd - timedelta(days=offset)
-                        if ddl_date >= anchor:
-                            ev.booking_deadline = ddl_date.isoformat()
-                    except ValueError:
-                        pass
 
         # 4) booking_opens_at 추출
         if not getattr(ev, "booking_opens_at", None):
@@ -281,5 +261,4 @@ __all__ = [
     "enrich_booking",
     "HIGH_CONFIDENCE_KEYWORDS",
     "EXTERNAL_BOOKING_DOMAINS",
-    "FALLBACK_DEADLINE_DAYS",
 ]

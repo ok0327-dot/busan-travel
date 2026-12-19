@@ -6,6 +6,11 @@ booking_opens_at (= start_date - booking_offset_days) 를 자동 채움.
 본행사 1~2개월 전 사전 예약이 시작되는 축제들을 미리 등록해두는 전략 —
 description 에 "사전예약" 같은 키워드가 박힐 때 까지 기다리지 않고
 선견지명으로 사용자에게 알림.
+
+예약이 필요 없는 축제도 이 캘린더에 있다(booking_type "현장 관람"·"현장 행사"·"전시 관람").
+전에는 매칭만 되면 전부 booking_required=1 이라 해운대빛축제·광복로 트리축제 같은 무료 야외 축제가
+'사전예약'으로 보였다 → booking_type 에 예매·예약·신청 뜻이 있을 때만 1 로 둔다.
+/ Only entries whose booking_type actually means booking set booking_required.
 """
 from __future__ import annotations
 
@@ -15,6 +20,9 @@ from pathlib import Path
 from typing import Any
 
 CALENDAR_PATH = Path(__file__).parent.parent / "data" / "booking_calendar.json"
+
+# booking_type 에 이 말이 있으면 미리 할 일(예매·예약·신청)이 있는 축제 / types that need action beforehand
+_BOOKING_WORDS = ("예매", "예약", "신청", "모집", "등록", "유료")
 
 _cache: list[dict] | None = None
 
@@ -42,6 +50,50 @@ def _match_calendar(title: str) -> dict | None:
     return None
 
 
+def needs_booking(entry: dict) -> bool:
+    return any(w in (entry.get("booking_type") or "") for w in _BOOKING_WORDS)
+
+
+def calendar_entry(title: str | None) -> dict | None:
+    """title 에 맞는 캘린더 항목 (없으면 None). 중복 묶기·보정에서 쓴다."""
+    return _match_calendar(title or "")
+
+
+# 장소 이름이거나 여러 행사를 아우르는 이름 — 이 말이 겹친다고 같은 행사는 아니다
+_NOT_A_SERIES = ("태종대", "수국", "페스티벌 시월", "페스티벌시월", "Festival Shiwol")
+
+
+def series_key(title: str | None) -> str | None:
+    """같은 연례 축제끼리 같은 값 — 출처마다 제목이 달라도('제13회 해운대빛축제' / '해운대 밤바다를…')
+    한 축제로 묶는 데 쓴다 / stable key shared by every record of the same annual festival."""
+    blob = (title or "").lower()
+    for entry in _load():
+        for kw in entry.get("title_keywords", []):
+            if kw.lower() in blob:
+                return None if kw in _NOT_A_SERIES else entry["title_keywords"][0]
+    return None
+
+
+def estimated_opens_at(title: str | None, start_date: str | None) -> str | None:
+    """예매 시작 **추정일** = 시작일 − booking_offset_days. 예약이 필요 없는 축제는 None."""
+    entry = _match_calendar(title or "")
+    if not entry or not needs_booking(entry) or not start_date:
+        return None
+    try:
+        sd = date.fromisoformat(start_date[:10])
+    except ValueError:
+        return None
+    return (sd - timedelta(days=entry.get("booking_offset_days", 30))).isoformat()
+
+
+def is_estimated_start(title: str | None, start_date: str | None) -> bool:
+    """start_date 가 'annual_month 15일' 로 채운 잠정값인가 (정확 일정이 없는 축제만)."""
+    entry = _match_calendar(title or "")
+    if not entry or not entry.get("annual_month") or not start_date:
+        return False
+    return start_date[5:10] == f"{int(entry['annual_month']):02d}-15"
+
+
 def _resolve_exact_dates(mapping: Any, anchor: date) -> tuple[str, str | None] | None:
     """exact_dates = {"2026": ["2026-06-26", "2026-06-28"], ...} 에서 아직 끝나지 않은
     (end >= 오늘) 가장 이른 회차를 (start, end) 로 반환. 없으면 None.
@@ -65,7 +117,7 @@ def _resolve_exact_dates(mapping: Any, anchor: date) -> tuple[str, str | None] |
 def apply_calendar(ev: Any, *, anchor: date | None = None) -> bool:
     """Event 에 정적 캘린더 매칭 → booking_opens_at 추정 채움.
 
-    Returns True = 매칭됨 (booking_required=1 보장).
+    Returns True = 매칭됨. 예약이 필요한 유형이면 booking_required=1, 현장 관람형이면 0(= 예약 불필요 확인됨).
     """
     if getattr(ev, "category", None) != "festival":
         return False
@@ -121,9 +173,15 @@ def apply_calendar(ev: Any, *, anchor: date | None = None) -> bool:
                 except ValueError:
                     continue
 
-    ev.booking_required = 1
-    if opens and not getattr(ev, "booking_opens_at", None):
-        ev.booking_opens_at = opens
+    if needs_booking(entry):
+        ev.booking_required = 1
+        if opens and not getattr(ev, "booking_opens_at", None):
+            ev.booking_opens_at = opens
+    else:
+        # 사람이 '현장 관람'으로 확인해 둔 축제 — 본문 키워드로 켜진 예약 표시를 되돌린다
+        ev.booking_required = 0
+        ev.booking_opens_at = None
+        ev.booking_deadline = None
     # venue 보강: 소스가 venue 를 비워둔 경우(예: vb_schedule 모빌리티쇼)만 채움
     if entry.get("venue") and not getattr(ev, "venue", None):
         ev.venue = entry["venue"]
@@ -141,17 +199,14 @@ def apply_calendar(ev: Any, *, anchor: date | None = None) -> bool:
         if not getattr(ev, "subtype", None):
             ev.subtype = "tentative_date"
         tentative = True
-    # description 에 캘린더 메모 prepend (사용자가 어떤 종류의 예약인지 알도록)
-    note = entry.get("note", "")
-    booking_type = entry.get("booking_type", "")
-    tag = "[🗓 일정 예정]" if tentative else f"[🎪 {booking_type}]" if booking_type else ""
-    if tag and getattr(ev, "description", None) is not None:
-        prefix = f"{tag} {note} | "
-        if prefix.strip() not in (ev.description or ""):
-            ev.description = prefix + (ev.description or "")
-    elif tag and not getattr(ev, "description", None):
-        # description 이 비어도 예정 안내는 남긴다.
-        ev.description = f"{tag} {note}".strip()
+    # 설명이 없을 때만 캘린더 메모로 채운다. 진짜 설명이 있으면 건드리지 않는다 —
+    # 전에는 "[🎪 현장 행사] 11월. | …" 꼬리표가 본문 앞에 붙어 화면에 그대로 보였다.
+    if not getattr(ev, "description", None):
+        note = entry.get("note", "")
+        booking_type = entry.get("booking_type", "")
+        tag = "[🗓 일정 예정]" if tentative else f"[🎪 {booking_type}]" if booking_type else ""
+        if tag:
+            ev.description = f"{tag} {note}".strip()
     return True
 
 
@@ -183,16 +238,13 @@ def backfill_calendar_dates(conn: "sqlite3.Connection", anchor: date | None = No
             continue
         start = exact[0]
         end = exact[1]
-        offset = entry.get("booking_offset_days", 30)
-        try:
-            opens = (date.fromisoformat(start) - timedelta(days=offset)).isoformat()
-        except ValueError:
-            opens = None
+        booking = needs_booking(entry)
+        opens = estimated_opens_at(row["title"], start)
         conn.execute(
             "UPDATE events SET start_date=?, end_date=COALESCE(end_date,?), "
-            "booking_opens_at=COALESCE(booking_opens_at,?), booking_required=1 "
+            "booking_opens_at=COALESCE(booking_opens_at,?), booking_required=? "
             "WHERE id=?",
-            (start, end, opens, row["id"]),
+            (start, end, opens, 1 if booking else 0, row["id"]),
         )
         updated += 1
 
@@ -201,4 +253,12 @@ def backfill_calendar_dates(conn: "sqlite3.Connection", anchor: date | None = No
     return updated
 
 
-__all__ = ["apply_calendar", "backfill_calendar_dates"]
+__all__ = [
+    "apply_calendar",
+    "backfill_calendar_dates",
+    "calendar_entry",
+    "estimated_opens_at",
+    "is_estimated_start",
+    "needs_booking",
+    "series_key",
+]

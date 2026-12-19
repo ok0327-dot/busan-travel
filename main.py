@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 import sys
-from datetime import date
 
 from dotenv import load_dotenv
 
@@ -35,6 +34,7 @@ from sources import (
     foodie_tour,
     galmaet,
     gov_tour,
+    kopis,
     moca_busan,
     naver_blogs,
     naver_local,
@@ -44,10 +44,11 @@ from sources import (
 )
 from sources._booking_calendar import apply_calendar, backfill_calendar_dates
 from sources._booking_extractor import enrich_booking
+from sources._event_repair import repair_events
+from sources._kst import today_kst
 from sources._tour_filter import filter_events
 from storage.db import Event, connect, upsert_events
 
-# KOPIS 는 공연시설/기획제작사만 가입 가능해 사용 불가 — sources/kopis.py 는 보존
 # 해수욕장(gov_beach)은 측정 시계열이라 별도 cron, 기상/대기질도 별도
 SOURCES = [
     ("busan_festival",         busan_festival.fetch),       # 정부 API: 부산축제정보
@@ -73,6 +74,8 @@ SOURCES = [
     ("art_busan",              art_busan.fetch),      # 부산시립미술관 전시
     # Sprint 2 — 부산문화포털 다봄 (부산 전체 공연 통합, 159건)
     ("dabom",                  dabom.fetch),
+    # 공연예술통합전산망 — 공연시간·가격·관람연령 (KOPIS_API_KEY 가 없으면 0건으로 넘어간다)
+    ("kopis",                  kopis.fetch),
     # Phase v3.10 — 부산 푸디투어 향토음식 매거진 (92건, vb_* 매칭 0%, 완전 새 콘텐츠)
     ("foodie_tour",            foodie_tour.fetch),
     # 벡스코 전시·박람회 (모터쇼/보트쇼/엑스포 등 — 타 소스 미커버 카테고리)
@@ -146,6 +149,12 @@ def run() -> int:
     except Exception as exc:
         print(f"[calendar_backfill] FAILED: {exc}", file=sys.stderr)
 
+    # 옛 코드가 넣은 틀린 값(가짜 마감일·어긋난 좌표·404 링크 등)을 DB 에서 바로잡는다
+    try:
+        print(f"[repair] {repair_events(conn, today_kst())}")
+    except Exception as exc:
+        print(f"[repair] FAILED: {exc}", file=sys.stderr)
+
     # 일정여행 코스 — 별도 vb_courses 테이블 사용
     try:
         c_ins, c_upd = visitbusan.fetch_courses_as_table()
@@ -167,7 +176,7 @@ def run() -> int:
     except Exception as exc:
         print(f"[walking_tour] FAILED: {exc}", file=sys.stderr)
 
-    today = date.today().isoformat()
+    today = today_kst().isoformat()
     upcoming = conn.execute(
         "SELECT title, start_date, venue FROM events "
         "WHERE start_date IS NULL OR start_date >= ? "
