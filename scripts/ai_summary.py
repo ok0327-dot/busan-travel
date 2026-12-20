@@ -361,6 +361,30 @@ _CHILD_WORD_RE = re.compile(r"아이|아들|자녀|어린이|가족|\d+\s*세")
 _ALERT_RE = re.compile(r"\s*⚠\ufe0f?.*$", re.S)
 
 
+def _indoor_claim_ok(sent: str, candidates: list[dict], picks: list[dict]) -> bool:
+    """'실내·비 와도 좋다' 는 문장이 실내로 확인된 행사를 가리키는가 — 가리키는 곳이 없으면 추천이 전부 실내일 때만 남긴다."""
+    flat = title_core(sent)
+    indoor = [e for e in candidates if place_kind(e) == "실내"]
+    other = [e for e in candidates if place_kind(e) != "실내"]
+
+    def named(value: str | None, size: int) -> bool:
+        key = title_core(value)[:size]
+        return len(key) >= 4 and key in flat
+
+    if any(named(e["title"], 6) for e in other):
+        return False
+    # 같은 시설의 야외 행사와 헷갈리는 장소 이름('영화의전당')은 실내의 근거가 못 된다
+    other_venues = [title_core(e.get("venue")) for e in other]
+    if any(named(e["title"], 6) or (
+        named(e.get("venue"), 8) and not any(v.startswith(title_core(e["venue"])[:8]) for v in other_venues)
+    ) for e in indoor):
+        return True
+    if any(named(e.get("venue"), 5) for e in other):
+        return False
+    titles = {e["title"] for e in indoor}
+    return bool(picks) and all(p["title"] in titles for p in picks)
+
+
 def check_segment(seg: dict, candidates: list[dict], place_titles: set[str], has_weather: bool) -> dict:
     """모델 답에서 근거 없는 부분을 걷어 낸다 (순수 함수).
 
@@ -369,11 +393,6 @@ def check_segment(seg: dict, candidates: list[dict], place_titles: set[str], has
     """
     by_title = {e["title"]: e for e in candidates}
     unknown_age = [e["title"] for e in candidates if age_label(e["category"], e.get("min_age")) == "관람연령 미확인"]
-    # 실내로 확인되지 않은 행사의 제목·장소 앞머리 — 요약 문장이 그곳 이야기인지 본다
-    not_indoor = {
-        key for e in candidates if place_kind(e) != "실내"
-        for key in (title_core(e["title"])[:6], title_core(e.get("venue"))[:5]) if len(key) >= 4
-    }
     picks = []
     for p in seg.get("picks") or []:
         title = (p.get("title") or "").removeprefix("TITLE:").strip()
@@ -396,7 +415,7 @@ def check_segment(seg: dict, candidates: list[dict], place_titles: set[str], has
         flat = re.sub(r"\W", "", sent)
         if _CHILD_WORD_RE.search(sent) and any(re.sub(r"\W", "", t)[:6] in flat for t in unknown_age):
             continue
-        if _INDOOR_CLAIM_RE.search(sent) and any(key in title_core(sent) for key in not_indoor):
+        if _INDOOR_CLAIM_RE.search(sent) and not _indoor_claim_ok(sent, candidates, picks):
             continue
         kept.append(sent)
     summary = " ".join(x for x in kept if x).strip()

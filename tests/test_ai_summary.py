@@ -89,6 +89,25 @@ class CheckSegmentTest(unittest.TestCase):
         self.assertEqual(got["summary"], "산타와 루돌프는 실내 공연이라 비가 와도 좋아요.")
         self.assertEqual([p["why"] for p in got["picks"]], ["야외 행사 — 날씨 확인", "", why, ""])
 
+    def test_indoor_sentence_must_point_at_a_verified_indoor_event(self):
+        """코덱스 지적 2건 — 근거 없는 일반 문장은 빼고, 같은 시설의 실내 공연 이야기는 남긴다."""
+        out = ev(1, "겨울 빛 마을", category="festival", venue="영화의전당 야외광장")
+        hall = ev(2, "호두까기 인형", venue="영화의전당 하늘연극장", min_age=4)
+        bare = ev(3, "송년 음악회", venue="영화의전당", min_age=4)
+        generic = "비가 와도 실내에서 즐기기 좋습니다."
+        for sent, cand, picks, keep in (
+            (generic, [out], [], False),
+            (generic, [out, hall], ["겨울 빛 마을", "호두까기 인형"], False),
+            (generic, [out, hall], ["호두까기 인형"], True),
+            ("영화의전당 하늘연극장에서 실내 공연을 봐요.", [out, hall], [], True),
+            ("호두까기 인형은 실내라 비가 와도 좋아요.", [out, hall], [], True),
+            ("영화의전당은 실내라 비가 와도 좋아요.", [out, bare], ["송년 음악회"], False),
+            ("겨울 빛 마을은 비가 와도 좋아요.", [out, hall], ["호두까기 인형"], False),
+        ):
+            with self.subTest(sent=sent, picks=picks):
+                got = A.check_segment({"summary": sent, "picks": [{"title": t, "why": ""} for t in picks]}, cand, set(), True)
+                self.assertEqual(got["summary"] == sent, keep)
+
     def test_place_kind_says_only_what_the_data_says(self):
         for e, want in (
             (ev(1, "트리축제", category="festival", venue="부산 중구 광복로 일원"), "야외"),
