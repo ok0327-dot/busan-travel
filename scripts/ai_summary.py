@@ -29,6 +29,7 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
 from scripts.export_json import load_event_rows  # noqa: E402
+from sources._event_groups import title_core  # noqa: E402
 from sources._family import CHILD_AGE, age_label, is_trade_event  # noqa: E402
 from sources._kst import today_kst  # noqa: E402
 from sources._weather_daily import build_daily  # noqa: E402
@@ -173,8 +174,24 @@ def load_season(month: int) -> dict | None:
     return (data.get("months") or {}).get(f"{month:02d}")
 
 
+# 비 오는 날 추천은 실내인지가 갈린다. 야외 광장 축제에 "비 와도 실내 관람 OK" 라고 쓴 적이 있다(2026-12-20)
+_OUTDOOR_VENUE_RE = re.compile(r"야외|광장|해수욕장|해변|공원|일원")
+_INDOOR_VENUE_RE = re.compile(r"벡스코|BEXCO|전시장|미술관|박물관|문화회관|공연장|극장|백화점|도서관|체육관", re.I)
+_INDOOR_CLAIM_RE = re.compile(r"실내|비(?:가|도)?\s*(?:와도|오면|올 때)|우천")
+
+
+def place_kind(e: dict) -> str | None:
+    """'실내' / '야외' / None(모름) — 자료에 적힌 것만으로 판정하고 짐작하지 않는다."""
+    venue = e.get("venue") or ""
+    if _OUTDOOR_VENUE_RE.search(venue):
+        return "야외"
+    if e["category"] in ("performance", "exhibition") or _INDOOR_VENUE_RE.search(venue):
+        return "실내"
+    return "야외" if "야외" in f"{e['title']} {e.get('description') or ''}" else None
+
+
 def format_event_line(e: dict, anchor: date) -> str:
-    """LLM 이 title 만 깔끔히 추출하도록 파이프 구분: TITLE | 분류 | 진행 | 장소 | 기간 [| 시간] [| 요금] [| 관람연령].
+    """LLM 이 title 만 깔끔히 추출하도록 파이프 구분: TITLE | 분류 | 진행 | 장소 | 기간 [| 실내/야외] [| 시간] [| 요금] [| 관람연령].
 
     title 을 첫 칼럼에 단독 배치 → 모델이 "[..]" 같은 부수 마커를 title 에 끌어오지 않음.
     """
@@ -184,6 +201,8 @@ def format_event_line(e: dict, anchor: date) -> str:
     kind = "진행중" if d <= 0 <= (date.fromisoformat(end) - anchor).days else f"D-{d}"
     cols = [f"TITLE: {e['title']}", cat_label, kind, e["venue"] or e["address"] or "",
             start + (f"~{end}" if end != start else "")]
+    if kind_of_place := place_kind(e):
+        cols.append(kind_of_place)
     if e.get("showtimes") or e.get("hours"):
         cols.append(f"시간 {(e.get('showtimes') or e.get('hours'))[:60]}")
     if e.get("price"):
@@ -307,7 +326,9 @@ B) 부산 거주민으로 주말 뭐할지 고민하는 사람 — 평소 안 �
   행사가 한산한 segment 면 명소·맛집을 picks 로 골라도 됨.
 - picks.title 은 'TITLE:' 다음 ' | ' 앞 부분 또는 명소/맛집 이름 그대로 복사.
   카테고리·진행상태·D-x·장소·날짜 메타는 title 에 포함 금지.
-- picks.why 는 30자 이내. 액션 가이드 (예: "야경 보며 걷기 좋음" / "비 와도 OK" / "구월 제철").
+- picks.why 는 30자 이내. 액션 가이드 (예: "야경 보며 걷기 좋음" / "아침 일찍 가면 한산" / "구월 제철").
+- 날씨 라인에 "(실내 권장)" 이 붙은 segment 는 '실내' 라고 적힌 행사를 먼저 고른다.
+  '실내' 라고 적히지 않은 행사에는 실내·비 와도 괜찮다고 쓰지 않는다.
 - courses 정확히 3개: label="가족(9세 아이)" / label="연인" / label="혼자/거주민".
   각 stops 3~4개. 위 데이터의 실제 부산 지명/명소만 사용.
   실내 활동 권장 기준: 강수확률 ≥ 60% (날씨 라인의 "(실내 권장)" 마커) 또는 PTY(비/눈/소나기) 표시될 때만.
@@ -343,10 +364,16 @@ _ALERT_RE = re.compile(r"\s*⚠\ufe0f?.*$", re.S)
 def check_segment(seg: dict, candidates: list[dict], place_titles: set[str], has_weather: bool) -> dict:
     """모델 답에서 근거 없는 부분을 걷어 낸다 (순수 함수).
 
-    ① 후보에 없는 추천 제거 ② 예보가 없는 구간의 날씨 문장 제거 ③ 관람연령 미확인 공연을 아이에게 권하는 말 제거.
+    ① 후보에 없는 추천 제거 ② 예보가 없는 구간의 날씨 문장 제거 ③ 관람연령 미확인 공연을 아이에게 권하는 말 제거
+    ④ 실내로 확인되지 않은 곳을 '실내'·'비 와도 OK' 라고 한 말 제거.
     """
     by_title = {e["title"]: e for e in candidates}
     unknown_age = [e["title"] for e in candidates if age_label(e["category"], e.get("min_age")) == "관람연령 미확인"]
+    # 실내로 확인되지 않은 행사의 제목·장소 앞머리 — 요약 문장이 그곳 이야기인지 본다
+    not_indoor = {
+        key for e in candidates if place_kind(e) != "실내"
+        for key in (title_core(e["title"])[:6], title_core(e.get("venue"))[:5]) if len(key) >= 4
+    }
     picks = []
     for p in seg.get("picks") or []:
         title = (p.get("title") or "").removeprefix("TITLE:").strip()
@@ -358,6 +385,8 @@ def check_segment(seg: dict, candidates: list[dict], place_titles: set[str], has
             why = "관람연령 확인 후 예매"
         if not has_weather and _WEATHER_WORD_RE.search(why):
             why = ""
+        if _INDOOR_CLAIM_RE.search(why) and (title not in by_title or place_kind(by_title[title]) != "실내"):
+            why = "야외 행사 — 날씨 확인" if title in by_title and place_kind(by_title[title]) == "야외" else ""
         picks.append({"title": title, "why": why})
     kept = []
     for sent in _SENTENCE_RE.split(_ALERT_RE.sub("", seg.get("summary") or "").strip()):
@@ -366,6 +395,8 @@ def check_segment(seg: dict, candidates: list[dict], place_titles: set[str], has
         # 제목을 짧게 줄여 쓰기도 한다 → 제목 앞 6글자가 들어 있으면 그 공연 이야기로 본다
         flat = re.sub(r"\W", "", sent)
         if _CHILD_WORD_RE.search(sent) and any(re.sub(r"\W", "", t)[:6] in flat for t in unknown_age):
+            continue
+        if _INDOOR_CLAIM_RE.search(sent) and any(key in title_core(sent) for key in not_indoor):
             continue
         kept.append(sent)
     summary = " ".join(x for x in kept if x).strip()
