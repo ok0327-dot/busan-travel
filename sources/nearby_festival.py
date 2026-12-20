@@ -6,8 +6,10 @@ Standalone from the Busan events DB — this feeds a dedicated
 pollutes the Busan map markers / category filters / month shards.
 
 지역 커버리지 / Region coverage:
-- 경상남도(Gyeongnam) 전역: areaCode=36 (김해·양산·창원·거제·통영 등 부산 인접 도시 포함)
-- 경주(Gyeongju): 경상북도(areaCode=35) sigunguCode=2
+- 경상남도(Gyeongnam) 전역: lDongRegnCd=48 (김해·양산·창원·거제·통영 등 부산 인접 도시 포함)
+- 울산(Ulsan): lDongRegnCd=31 / 경주(Gyeongju): lDongRegnCd=47(경북) + lDongSignguCd=130
+  예전 areaCode·sigunguCode 는 '미사용항목(삭제예정)' 이라 새 축제에 비어 있다 — 12건(9/18)에서 줄어
+  2026-11-27 부터 0건이었다 / the old areaCode is deprecated and empty on new items.
 
 TourAPI 특이사항(gov_tour.py 와 동일):
 - resultCode 가 "0000" (4자)
@@ -20,6 +22,7 @@ import sys
 from datetime import date, timedelta
 
 from sources._gov_api import call_api
+from sources._kst import today_kst
 from sources._parsers import to_float
 
 API_ID = "15101578"
@@ -27,11 +30,11 @@ OP = "searchFestival2"
 MOBILE_APP = "busan-travel"
 OK_CODES = {"00", "0000"}
 
-# (라벨, areaCode, sigunguCode) — sigunguCode=None 이면 도(道) 전역
+# (라벨, 법정동 시도코드 lDongRegnCd, 시군구코드 lDongSignguCd) — 시군구 None 이면 전역
 REGIONS = [
-    ("경남", "36", None),   # 경상남도 전역 (김해·양산·창원·거제·통영 등)
-    ("울산", "7", None),    # 울산광역시 전역 (부산 바로 인접)
-    ("경주", "35", "2"),    # 경상북도 경주시 (경북은 그 외 당일치기 밖이라 제외)
+    ("경남", "48", None),    # 경상남도 전역 (김해·양산·창원·거제·통영 등)
+    ("울산", "31", None),    # 울산광역시 전역 (부산 바로 인접)
+    ("경주", "47", "130"),   # 경상북도 경주시 (경북은 그 외 당일치기 밖이라 제외)
 ]
 
 
@@ -78,7 +81,7 @@ def _parse_item(raw: dict, region_label: str) -> dict:
     }
 
 
-def _fetch_region(label: str, area_code: str, sigungu: str | None,
+def _fetch_region(label: str, regn_code: str, sigungu: str | None,
                   start_ymd: str, max_pages: int, page_size: int) -> list[dict]:
     out: list[dict] = []
     seen: set[str] = set()
@@ -86,10 +89,10 @@ def _fetch_region(label: str, area_code: str, sigungu: str | None,
         params = dict(
             pageNo=page, numOfRows=page_size,
             MobileOS="ETC", MobileApp=MOBILE_APP, _type="json",
-            arrange="C", eventStartDate=start_ymd, areaCode=area_code,
+            arrange="C", eventStartDate=start_ymd, lDongRegnCd=regn_code,
         )
         if sigungu:
-            params["sigunguCode"] = sigungu
+            params["lDongSignguCd"] = sigungu
         r = call_api(API_ID, OP, **params)
         code = r["result_code"]
         if code == "PENDING":
@@ -131,12 +134,12 @@ def fetch(max_pages: int = 10, page_size: int = 100, lookback_days: int = 365) -
       추정분은 프론트에서 '예상/예년 기준' 라벨로 정직하게 표시한다.
     반환은 프론트가 바로 쓰는 dict(JSON) 리스트, 시작일 오름차순 정렬.
     """
-    start_ymd = (date.today() - timedelta(days=lookback_days)).strftime("%Y%m%d")
-    today_d = date.today()
+    start_ymd = (today_kst() - timedelta(days=lookback_days)).strftime("%Y%m%d")
+    today_d = today_kst()
 
     merged: dict[str, dict] = {}
-    for label, area, sigungu in REGIONS:
-        for ev in _fetch_region(label, area, sigungu, start_ymd, max_pages, page_size):
+    for label, regn, sigungu in REGIONS:
+        for ev in _fetch_region(label, regn, sigungu, start_ymd, max_pages, page_size):
             if ev["id"] not in merged:
                 merged[ev["id"]] = ev
 

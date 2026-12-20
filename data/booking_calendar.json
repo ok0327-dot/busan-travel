@@ -158,13 +158,29 @@
       "name": "광안리 M 드론라이트쇼 (월별)",
       "title_keywords": [
         "광안리 M 드론",
+        "광안리 M(Marvelous) 드론",
         "광안리 드론라이트쇼",
         "M 드론라이트쇼"
       ],
       "annual_month": null,
-      "booking_offset_days": 14,
-      "booking_type": "관람 예약",
-      "note": "매월 진행. 월 초 예약 페이지 오픈."
+      "booking_offset_days": 0,
+      "booking_type": "현장 관람",
+      "venue": "광안리해수욕장",
+      "note": "토요일 저녁 광안리해수욕장. 우천·강풍 등으로 하루 전이나 당일에 취소·지연될 수 있음 (gwangallimdrone.co.kr 확인)."
+    },
+    {
+      "name": "광복로 발코니 뮤직쇼·스트릿 페스타 (월별)",
+      "title_keywords": [
+        "발코니 뮤직쇼",
+        "발코니뮤직쇼",
+        "스트릿 페스타",
+        "스트릿페스타"
+      ],
+      "annual_month": null,
+      "booking_offset_days": 0,
+      "booking_type": "현장 관람",
+      "venue": "광복로",
+      "note": "광복로 일대 거리 공연. 달마다 새 일정으로 안내."
     },
     {
       "name": "부산국제건축제",

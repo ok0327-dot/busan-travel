@@ -1,7 +1,13 @@
 """AI 일일 요약 — Gemini 2.5 Flash 기반 (Phase D).
 
-DB의 오늘/이번주말 행사 + 부산 중심 날씨 + 제철 컨텍스트를 종합해
+화면과 같은 행사 목록(export_json.load_event_rows) + 하루 단위 예보 + 제철 컨텍스트를 종합해
 "부산에서 뭐할지" 한 문단 요약 + 페르소나별 반나절~1일 코스 3종을 생성.
+
+모델이 지어내기 쉬운 것은 코드가 책임진다 (2026-12 조사: 예보가 없는데 "날씨 걱정 없이", 중학생 이상 공연을
+"9세 아들과", 근거 없는 "사전예약 D-13"):
+  - 후보에서 미리 뺀다 — 관람연령이 아이보다 높은 공연, 업계 박람회, 같은 행사의 중복
+  - 답을 다시 검사한다(check_segment) — 후보에 없는 추천, 예보 없는 날의 날씨 문장, 연령 미확인 공연의 아이 언급
+  - "⚠ 사전예약" 줄은 실제 마감일이 있는 축제로 코드가 붙인다 / facts are enforced in code, not left to the prompt
 
 출력: frontend/public/data/ai-summary.json (latest, 매일 갱신)
 호출: GitHub Actions cron 후처리 (또는 로컬 수동).
@@ -11,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -20,6 +27,13 @@ import requests
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).parent.parent
+sys.path.insert(0, str(ROOT))
+from scripts.export_json import load_event_rows  # noqa: E402
+from sources._family import CHILD_AGE, age_label, is_trade_event  # noqa: E402
+from sources._kst import today_kst  # noqa: E402
+from sources._weather_daily import build_daily  # noqa: E402
+from storage.db import connect  # noqa: E402
+
 DB_PATH = ROOT / "data" / "events.db"
 OUT_PATH = ROOT / "frontend" / "public" / "data" / "ai-summary.json"
 SEASONAL_PATH = ROOT / "frontend" / "public" / "data" / "seasonal.json"
@@ -74,75 +88,79 @@ SCHEMA = {
 }
 
 
-def fetch_events_for_window(conn: sqlite3.Connection, start_d: date, days: int, limit: int = 12):
-    """start_d ~ start_d+days 범위에 active 또는 upcoming 인 행사.
+# 정기·상설 행사 — 주말마다 새로 추천할 이유가 없다
+_REGULAR_RE = re.compile(r"정기|매주|매달|월 공연|월 프로그램|월별 프로그램|상설|운영 ?안내")
 
-    필터:
-    - 공식 출처(trust_tier S/A)만
-    - duration > 60일 = 상설/정기 행사 (광안리 드론쇼 등 365일짜리) 제외
-    - title 에 '정기/매주/매달/월 공연/월 프로그램/상설/운영 안내' 패턴 = 정기 행사 제외
+
+def _days(e: dict) -> int:
+    return (date.fromisoformat((e["end"] or e["start"])[:10]) - date.fromisoformat(e["start"][:10])).days
+
+
+def events_for_window(events: list[dict], start_d: date, days: int, limit: int = 12) -> list[dict]:
+    """start_d ~ start_d+days 사이에 실제로 열리는 행사 후보.
+
+    - 공식 출처(trust_tier S/A)·좌표 있는 것만, 60일 넘는 상설·정기 행사 제외
+    - 다른 출처의 같은 행사(dup_of), 업계 박람회, 관람연령이 아이보다 높은 공연 제외
+    - 순서: 가족에게 맞는 것 → 중요도 → 그 주말에만 열리는 짧은 것. 공연은 후보의 60% 까지만
+      (성탄절 주말엔 어린이 공연만 10편이라 빛축제·전시가 후보에 못 들었다)
     """
-    end = start_d + timedelta(days=days)
-    s_iso, e_iso = start_d.isoformat(), end.isoformat()
-    rows = conn.execute(
-        """SELECT title, category, start_date, end_date, venue, address, description
-           FROM events
-           WHERE category IN ('festival','exhibition','performance')
-             AND start_date IS NOT NULL
-             AND trust_tier IN ('S','A')
-             AND (
-                  (start_date <= ? AND COALESCE(end_date, start_date) >= ?)
-                  OR (start_date BETWEEN ? AND ?)
-                 )
-             AND lat IS NOT NULL
-             -- duration > 60일 = 상설/정기 행사 제외
-             AND (julianday(COALESCE(end_date, start_date)) - julianday(start_date)) <= 60
-             -- 정기 패턴 제외
-             AND title NOT LIKE '%정기%'
-             AND title NOT LIKE '%매주%'
-             AND title NOT LIKE '%매달%'
-             AND title NOT LIKE '%월 공연%'
-             AND title NOT LIKE '%월 프로그램%'
-             AND title NOT LIKE '%월별 프로그램%'
-             AND title NOT LIKE '%상설%'
-             AND title NOT LIKE '%운영 안내%'
-             AND title NOT LIKE '%운영안내%'
-           ORDER BY
-             CASE WHEN start_date <= ? AND COALESCE(end_date, start_date) >= ? THEN 0 ELSE 1 END,
-             start_date""",
-        (s_iso, s_iso, s_iso, e_iso, s_iso, s_iso),
-    ).fetchall()
-    return rows[:limit]
+    s_iso, e_iso = start_d.isoformat(), (start_d + timedelta(days=days)).isoformat()
+    out = []
+    for e in events:
+        if e["category"] not in ("festival", "exhibition", "performance") or e.get("dup_of") or not e["start"]:
+            continue
+        if e["trust_tier"] not in ("S", "A") or e["lat"] is None or e["subtype"] == "tentative_date":
+            continue
+        if e["start"][:10] > e_iso or (e["end"] or e["start"])[:10] < s_iso or _days(e) > 60:
+            continue
+        if _REGULAR_RE.search(e["title"]) or is_trade_event(e["title"], e["category"]):
+            continue
+        if e.get("min_age") is not None and e["min_age"] > CHILD_AGE:
+            continue
+        out.append(e)
+    out.sort(key=lambda e: (-((e["priority"] or 0) + (2 if e.get("family") else 0)), _days(e), e["start"], e["id"]))
+    shows, picked = 0, []
+    for e in out:
+        if e["category"] == "performance":
+            if shows >= limit * 0.6:
+                continue
+            shows += 1
+        picked.append(e)
+    return picked[:limit]
 
 
-def fetch_weather(conn: sqlite3.Connection, target_date: date) -> str | None:
-    """부산 중심(nx=97, ny=74) 격자에서 target_date 정오 직후 첫 예보.
-
-    fcst_ts 형식은 'YYYYMMDDThh:00' (KMA 단기예보 raw). isoformat 과 다름 — 형식 일치 필수.
-    """
-    ymd = target_date.strftime("%Y%m%d")
-    target_ts = f"{ymd}T12:00"
-    row = conn.execute(
-        "SELECT tmp, pty, sky, pop FROM weather_fcst "
-        "WHERE source='short' AND nx=97 AND ny=74 AND fcst_ts >= ? "
-        "ORDER BY fcst_ts LIMIT 1",
-        (target_ts,),
-    ).fetchone()
-    if not row:
+def day_weather(d: dict | None) -> str | None:
+    """하루 예보 한 마디 — '맑음 3~11° 강수 10%', '비(10~21시) 4~8° 강수 70%'."""
+    if not d:
         return None
-    tmp, pty, sky, pop = row
     bits = []
-    if sky in SKY_MAP:
-        bits.append(SKY_MAP[sky])
-    if pty and pty in PTY_MAP:
-        bits.append(PTY_MAP[pty])
-    if tmp is not None:
-        bits.append(f"{round(tmp)}°")
-    if pop is not None:
-        # 60% 임계값: 부산은 야외 활동이 핵심 가치 → 60% 미만이면 야외 우선 권장.
-        rain_hint = " (실내 권장)" if pop >= 60 else " (야외 가능)"
-        bits.append(f"강수 {pop}%{rain_hint}")
-    return " · ".join(bits) if bits else None
+    if d["pty"]:
+        wet = d.get("wet")
+        bits.append(PTY_MAP.get(d["pty"], "비") + (f"({wet[0]}~{wet[1]}시)" if wet else ""))
+    elif d["sky"] in SKY_MAP:
+        bits.append(SKY_MAP[d["sky"]])
+    if d["tmin"] is not None and d["tmax"] is not None:
+        bits.append(f"{d['tmin']}~{d['tmax']}°")
+    if d["pop"] is not None:
+        bits.append(f"강수 {d['pop']}%")
+    return " ".join(bits) or None
+
+
+def segment_weather(daily: dict[str, dict], start_d: date, days: int) -> str | None:
+    """구간 예보. 하루짜리는 그대로, 주말은 '토 … / 일 …'. 예보가 하나도 없으면 None."""
+    dates = [start_d + timedelta(days=i) for i in range(days + 1)]
+    texts = [day_weather(daily.get(d.isoformat())) for d in dates]
+    if not any(texts):
+        return None
+    if len(dates) == 1:
+        return texts[0]
+    return " / ".join(f"{WEEKDAYS[d.weekday()]} {t or '예보 없음'}" for d, t in zip(dates, texts))
+
+
+def is_wet(daily: dict[str, dict], start_d: date, days: int) -> bool:
+    """실내를 권할 만한가 — 비·눈 예보가 있거나 강수확률 60% 이상인 날이 있다."""
+    hits = [daily.get((start_d + timedelta(days=i)).isoformat()) for i in range(days + 1)]
+    return any(d and (d["pty"] or (d["pop"] or 0) >= 60) for d in hits)
 
 
 def load_season(month: int) -> dict | None:
@@ -155,87 +173,77 @@ def load_season(month: int) -> dict | None:
     return (data.get("months") or {}).get(f"{month:02d}")
 
 
-def format_event_line(row, anchor: date) -> str:
-    """LLM 이 title 만 깔끔히 추출하도록 파이프 구분: TITLE | kind | venue | period.
+def format_event_line(e: dict, anchor: date) -> str:
+    """LLM 이 title 만 깔끔히 추출하도록 파이프 구분: TITLE | 분류 | 진행 | 장소 | 기간 [| 시간] [| 요금] [| 관람연령].
 
     title 을 첫 칼럼에 단독 배치 → 모델이 "[..]" 같은 부수 마커를 title 에 끌어오지 않음.
     """
-    title, cat, start, end, venue, addr, _desc = row
-    cat_label = {"festival": "축제", "exhibition": "전시", "performance": "공연"}.get(cat, cat or "")
-    end_eff = end or start
-    if start and start <= anchor.isoformat() <= end_eff:
-        kind = "진행중"
-    else:
-        try:
-            d = (date.fromisoformat(start) - anchor).days
-            kind = f"D-{d}" if d > 0 else "오늘"
-        except (ValueError, TypeError):
-            kind = ""
-    period = start + (f"~{end}" if end and end != start else "")
-    place = venue or addr or ""
-    return f"TITLE: {title} | {cat_label} | {kind} | {place} | {period}"
+    cat_label = {"festival": "축제", "exhibition": "전시", "performance": "공연"}[e["category"]]
+    start, end = e["start"][:10], (e["end"] or e["start"])[:10]
+    d = (date.fromisoformat(start) - anchor).days
+    kind = "진행중" if d <= 0 <= (date.fromisoformat(end) - anchor).days else f"D-{d}"
+    cols = [f"TITLE: {e['title']}", cat_label, kind, e["venue"] or e["address"] or "",
+            start + (f"~{end}" if end != start else "")]
+    if e.get("showtimes") or e.get("hours"):
+        cols.append(f"시간 {(e.get('showtimes') or e.get('hours'))[:60]}")
+    if e.get("price"):
+        cols.append(f"요금 {e['price'][:40]}")
+    if age := age_label(e["category"], e.get("min_age")):
+        cols.append(age)
+    elif e.get("family"):
+        cols.append("가족 나들이")
+    return " | ".join(cols)
+
+
+# 토·일요일이 쉬는 날인 가게 — 주말 추천에서 뺀다. '격주·1,3주 일요일'도 헛걸음이 될 수 있어 뺀다.
+# '공휴일'·'명절 당일'·'월요일' 의 '일' 은 요일이 아니다 / weekday 일·토 only, not 공휴일·당일·월요일
+_WEEKEND_CLOSED_RE = re.compile(r"(?<![가-힣0-9])[토일](?=\s*(?:[,·/]|요일))")
+
+
+def closed_on_weekend(holiday: str | None) -> bool:
+    h = holiday or ""
+    return "운영" not in h and bool(_WEEKEND_CLOSED_RE.search(h))
 
 
 def fetch_top_places(conn: sqlite3.Connection, category: str, limit: int = 8) -> list:
-    """공식 출처(S) places 중 view_count 상위 — AI 후보 보강용 (행사 부족 시 명소 fallback)."""
-    return conn.execute(
-        """SELECT title, venue, address, gugun, menu, rating, view_count
-           FROM events WHERE category=? AND trust_tier='S' AND lat IS NOT NULL
-           ORDER BY view_count DESC NULLS LAST LIMIT ?""",
-        (category, limit),
-    ).fetchall()
-
-
-def fetch_booking_urgent(conn: sqlite3.Connection, today: date, limit: int = 5) -> list:
-    """D-30 이내 사전 예약 임박 행사 — 축제 우선 (사용자 결정 2026-04-26).
-
-    booking_deadline 우선, 없으면 start_date 기준 days_to 계산.
-    카테고리 우선: festival > exhibition > performance.
-    """
-    horizon = (today + timedelta(days=30)).isoformat()
+    """공식 출처(S) places 중 view_count 상위 — AI 후보 보강용 (행사 부족 시 명소 fallback). 주말에 쉬는 곳 제외."""
     rows = conn.execute(
-        """SELECT title, category, booking_deadline, booking_opens_at, start_date
-           FROM events
-           WHERE booking_required = 1
-             AND COALESCE(booking_deadline, start_date) BETWEEN ? AND ?
-           ORDER BY
-             CASE category
-                WHEN 'festival' THEN 1
-                WHEN 'exhibition' THEN 2
-                WHEN 'performance' THEN 3
-                ELSE 9 END,
-             COALESCE(booking_deadline, start_date)
-           LIMIT ?""",
-        (today.isoformat(), horizon, limit),
-    ).fetchall()
-    return rows
+        """SELECT title, venue, address, gugun, menu, rating, view_count, holiday
+           FROM events WHERE category=? AND trust_tier='S' AND lat IS NOT NULL
+           ORDER BY view_count DESC NULLS LAST""",
+        (category,),
+    )
+    return [r for r in rows if not closed_on_weekend(r["holiday"])][:limit]
+
+
+def booking_alert(events: list[dict], today: date, horizon_days: int = 30) -> str | None:
+    """'⚠ 사전예약: <축제명> D-N' — 실제 마감일이 있는 축제만 (축제 우선·공연 제외는 사용자 결정 2026-04-26).
+
+    예전엔 마감일이 없으면 시작일로 D-N 을 만들어, 예약이 필요 없는 무료 축제까지 '사전예약'으로 알렸다.
+    """
+    best = None
+    for e in events:
+        dl = (e.get("booking_deadline") or "")[:10]
+        if e["category"] != "festival" or e.get("dup_of") or not e.get("booking_required") or len(dl) != 10:
+            continue
+        left = (date.fromisoformat(dl) - today).days
+        if 0 <= left <= horizon_days and (best is None or left < best[0]):
+            best = (left, e["title"])
+    return f"⚠ 사전예약: {best[1]} {'오늘 마감' if best[0] == 0 else f'D-{best[0]}'}" if best else None
 
 
 def format_place_line(row) -> str:
-    title, venue, addr, gugun, menu, rating, views = row
-    where = gugun or venue or (addr or "").split()[0] if addr else ""
+    where = row["gugun"] or row["venue"] or ((row["address"] or "").split() or [""])[0]
     extra = []
-    if menu: extra.append(f"메뉴 {menu[:30]}")
-    if rating: extra.append(f"★{rating}")
-    return f"- {title}{' (' + where + ')' if where else ''}{' · ' + ' '.join(extra) if extra else ''}"
-
-
-def format_booking_line(row, today: date) -> str:
-    title, cat, deadline, opens_at, start = row
-    cat_label = {"festival": "축제", "exhibition": "전시", "performance": "공연"}.get(cat, cat or "")
-    ref = deadline or start
-    try:
-        d_to = (date.fromisoformat(ref[:10]) - today).days
-    except (ValueError, TypeError):
-        d_to = 999
-    kind = "마감" if deadline else "시작"
-    return f"- D-{d_to} {cat_label} {kind} | {title}"
+    if row["menu"]: extra.append(f"메뉴 {re.split(r'[￦₩,/\n]', row['menu'])[0].strip()[:20]}")
+    if row["rating"]: extra.append(f"★{row['rating']}")
+    if row["holiday"] and "무휴" not in row["holiday"]: extra.append(f"쉬는 날 {row['holiday'][:20]}")
+    return f"- {row['title']}{' (' + where + ')' if where else ''}{' · ' + ' '.join(extra) if extra else ''}"
 
 
 def build_prompt(today: date, tomorrow: date, weekend_start: date, next_weekend_start: date,
                  weather: dict, season: dict | None,
-                 events_by_seg: dict, places_pool: dict,
-                 booking_urgent: list | None = None) -> str:
+                 events_by_seg: dict, places_pool: dict, wet: dict | None = None) -> str:
     season_str = ""
     if season:
         foods = ", ".join(f.get("name", "") for f in (season.get("foods") or [])[:5])
@@ -264,12 +272,12 @@ def build_prompt(today: date, tomorrow: date, weekend_start: date, next_weekend_
         + "\n".join(format_place_line(p) for p in places_pool.get("foods", [])[:6])
     )
 
-    booking_block = ""
-    if booking_urgent:
-        booking_lines = "\n".join(format_booking_line(r, today) for r in booking_urgent)
-        booking_block = (
-            f"\n[D-30 이내 사전 예약 임박 — 축제 우선 (사용자 결정)]\n{booking_lines}\n"
-        )
+    wet = wet or {}
+
+    def wx(seg: str) -> str:
+        if not weather.get(seg):
+            return "정보 없음"
+        return weather[seg] + (" (실내 권장)" if wet.get(seg) else " (야외 가능)")
 
     weekday = WEEKDAYS[today.weekday()]
     return f"""당신은 부산 여행 큐레이터입니다. 두 페르소나를 동시에 고려하세요:
@@ -278,29 +286,32 @@ B) 부산 거주민으로 주말 뭐할지 고민하는 사람 — 평소 안 �
 
 오늘은 {today.isoformat()} ({weekday}요일).
 부산 날씨:
-- 오늘({today.isoformat()}): {weather.get('today') or '정보 없음'}
-- 내일({tomorrow.isoformat()}): {weather.get('tomorrow') or '정보 없음'}
-- 이번 주말({weekend_start.isoformat()}~): {weather.get('weekend') or '정보 없음'}
-- 다음 주말({next_weekend_start.isoformat()}~): {weather.get('next_weekend') or '정보 없음'}
+- 오늘({today.isoformat()}): {wx('today')}
+- 내일({tomorrow.isoformat()}): {wx('tomorrow')}
+- 이번 주말({weekend_start.isoformat()}~): {wx('weekend')}
+- 다음 주말({next_weekend_start.isoformat()}~): {wx('next_weekend')}
 {today.month}월 부산 — {season_str or "(제철 정보 없음)"}
 
 {chr(10).join(blocks)}
 
 {place_block}
-{booking_block}
+
 응답 규칙 (4 segment 모두 작성 필수: today / tomorrow / weekend / next_weekend):
 - 4 segment 는 반드시 서로 다른 내용 — 같은 picks/summary 반복 금지.
 - summary 는 110자 이내. 해당 segment 의 날씨 + 추천 1-2개를 한 문장으로.
-- D-30 사전 예약 블록에 축제(festival) 항목이 있으면 today.summary 끝에 "⚠ 사전예약: <축제명> D-N" 1건 첨가 (1건만, 공연 제외).
+- 날씨가 '정보 없음' 인 segment 에서는 날씨·비·우산·기온·맑음 이야기를 하지 않는다. '예보 없음' 인 요일도 마찬가지.
+- 예매·사전예약·매진·무료 여부는 쓰지 않는다 (시간·요금은 위 줄에 적힌 값만 그대로).
+- '관람연령 미확인' 공연에는 아이·가족·9세에게 좋다고 쓰지 않는다. '만 N세 이상' 이면 그 나이를 바꿔 쓰지 않는다.
+- 아이와 갈 만한 추천은 '가족 나들이'·'전체 관람'·'만 N세 이상'(N≤9) 이라고 적힌 행사를 먼저 고른다.
 - picks 는 위 [행사 후보] 또는 [명소·맛집 인기 Top] 에서만 선택 (창작 금지).
   행사가 한산한 segment 면 명소·맛집을 picks 로 골라도 됨.
 - picks.title 은 'TITLE:' 다음 ' | ' 앞 부분 또는 명소/맛집 이름 그대로 복사.
   카테고리·진행상태·D-x·장소·날짜 메타는 title 에 포함 금지.
-- picks.why 는 30자 이내. 액션 가이드 ("9세 아이 좋아함" / "비 와도 OK" / "구월 제철").
+- picks.why 는 30자 이내. 액션 가이드 (예: "야경 보며 걷기 좋음" / "비 와도 OK" / "구월 제철").
 - courses 정확히 3개: label="가족(9세 아이)" / label="연인" / label="혼자/거주민".
   각 stops 3~4개. 위 데이터의 실제 부산 지명/명소만 사용.
   실내 활동 권장 기준: 강수확률 ≥ 60% (날씨 라인의 "(실내 권장)" 마커) 또는 PTY(비/눈/소나기) 표시될 때만.
-  강수 60% 미만이면 야외 활동 우선 추천 (부산 가족 시간의 핵심 가치 = 야외 — 의심스러우면 야외).
+  강수 60% 미만이거나 정보가 없으면 야외 활동 우선 추천 (부산 가족 시간의 핵심 가치 = 야외 — 의심스러우면 야외).
 - courses[i].note 는 50자 이내 팁 (이동 동선, 식사 타이밍 등).
 """
 
@@ -315,11 +326,52 @@ def call_gemini(api_key: str, prompt: str) -> dict:
             "responseSchema": SCHEMA,
         },
     }
-    r = requests.post(GEMINI_URL, params={"key": api_key}, json=body, timeout=60)
+    # 키는 헤더로 — URL 에 붙이면 오류 메시지(HTTPError)에 주소째 찍힌다
+    r = requests.post(GEMINI_URL, headers={"x-goog-api-key": api_key}, json=body, timeout=60)
     r.raise_for_status()
     payload = r.json()
     text = payload["candidates"][0]["content"]["parts"][0]["text"]
     return json.loads(text)
+
+
+_SENTENCE_RE = re.compile(r"(?<=[.!?。])\s+")
+_WEATHER_WORD_RE = re.compile(r"날씨|맑은|맑고|맑아|화창|흐린|흐리|비\s*(?:소식|예보|가|와도|오는|내리)|눈\s*(?:소식|예보|이 내)|우산|기온|영하|\d+\s*(?:°|℃|도(?![가-힣]))|강수|포근|쌀쌀|따뜻한 날")
+_CHILD_WORD_RE = re.compile(r"아이|아들|자녀|어린이|가족|\d+\s*세")
+_ALERT_RE = re.compile(r"\s*⚠\ufe0f?.*$", re.S)
+
+
+def check_segment(seg: dict, candidates: list[dict], place_titles: set[str], has_weather: bool) -> dict:
+    """모델 답에서 근거 없는 부분을 걷어 낸다 (순수 함수).
+
+    ① 후보에 없는 추천 제거 ② 예보가 없는 구간의 날씨 문장 제거 ③ 관람연령 미확인 공연을 아이에게 권하는 말 제거.
+    """
+    by_title = {e["title"]: e for e in candidates}
+    unknown_age = [e["title"] for e in candidates if age_label(e["category"], e.get("min_age")) == "관람연령 미확인"]
+    picks = []
+    for p in seg.get("picks") or []:
+        title = (p.get("title") or "").removeprefix("TITLE:").strip()
+        if title not in by_title and title not in place_titles:
+            print(f"[ai_summary] 후보에 없는 추천 제거: {title[:40]}")
+            continue
+        why = (p.get("why") or "").strip()
+        if title in unknown_age and _CHILD_WORD_RE.search(why):
+            why = "관람연령 확인 후 예매"
+        if not has_weather and _WEATHER_WORD_RE.search(why):
+            why = ""
+        picks.append({"title": title, "why": why})
+    kept = []
+    for sent in _SENTENCE_RE.split(_ALERT_RE.sub("", seg.get("summary") or "").strip()):
+        if not has_weather and _WEATHER_WORD_RE.search(sent):
+            continue
+        # 제목을 짧게 줄여 쓰기도 한다 → 제목 앞 6글자가 들어 있으면 그 공연 이야기로 본다
+        flat = re.sub(r"\W", "", sent)
+        if _CHILD_WORD_RE.search(sent) and any(re.sub(r"\W", "", t)[:6] in flat for t in unknown_age):
+            continue
+        kept.append(sent)
+    summary = " ".join(x for x in kept if x).strip()
+    if not summary and picks:
+        summary = f"추천: {', '.join(p['title'] for p in picks[:2])}"
+    return {"summary": summary, "picks": picks}
 
 
 def main() -> int:
@@ -330,37 +382,33 @@ def main() -> int:
         print("[ai_summary] FAIL: GEMINI_API_KEY 미설정", file=sys.stderr)
         return 1
 
-    today = date.today()
+    today = today_kst()
     tomorrow = today + timedelta(days=1)
-    delta_to_sat = (5 - today.weekday()) % 7
-    weekend_start = today + timedelta(days=delta_to_sat)
+    weekend_start = today + timedelta(days=(5 - today.weekday()) % 7)
     next_weekend_start = weekend_start + timedelta(days=7)
+    # 구간: (시작일, 더할 날 수, 후보 상한) — 주말은 토·일 이틀
+    segments = {
+        "today": (today, 0, 8), "tomorrow": (tomorrow, 0, 8),
+        "weekend": (weekend_start, 1, 10), "next_weekend": (next_weekend_start, 1, 10),
+    }
 
-    conn = sqlite3.connect(DB_PATH)
-    events_by_seg = {
-        "today":        fetch_events_for_window(conn, today, days=0, limit=8),
-        "tomorrow":     fetch_events_for_window(conn, tomorrow, days=0, limit=8),
-        "weekend":      fetch_events_for_window(conn, weekend_start, days=1, limit=10),
-        "next_weekend": fetch_events_for_window(conn, next_weekend_start, days=1, limit=10),
-    }
-    weather = {
-        "today":        fetch_weather(conn, today),
-        "tomorrow":     fetch_weather(conn, tomorrow),
-        "weekend":      fetch_weather(conn, weekend_start),
-        "next_weekend": fetch_weather(conn, next_weekend_start),
-    }
+    conn = connect(DB_PATH)
+    events = load_event_rows(conn, today)
+    daily = {d["date"]: d for d in build_daily(conn, today)}
+    events_by_seg = {k: events_for_window(events, d, n, limit) for k, (d, n, limit) in segments.items()}
+    weather = {k: segment_weather(daily, d, n) for k, (d, n, _) in segments.items()}
+    wet = {k: is_wet(daily, d, n) for k, (d, n, _) in segments.items()}
     places_pool = {
         "attractions": fetch_top_places(conn, "attraction", 8),
         "foods":       fetch_top_places(conn, "food", 8),
     }
     season = load_season(today.month)
-    booking_urgent = fetch_booking_urgent(conn, today, limit=5)
 
     prompt = build_prompt(today, tomorrow, weekend_start, next_weekend_start,
-                          weather, season, events_by_seg, places_pool,
-                          booking_urgent=booking_urgent)
+                          weather, season, events_by_seg, places_pool, wet=wet)
     counts = {k: len(v) for k, v in events_by_seg.items()}
-    print(f"[ai_summary] events={counts} places=attr:{len(places_pool['attractions'])} food:{len(places_pool['foods'])} prompt={len(prompt)}c")
+    print(f"[ai_summary] events={counts} weather={sum(bool(w) for w in weather.values())}/4 "
+          f"places=attr:{len(places_pool['attractions'])} food:{len(places_pool['foods'])} prompt={len(prompt)}c")
 
     try:
         result = call_gemini(api_key, prompt)
@@ -368,15 +416,16 @@ def main() -> int:
         print(f"[ai_summary] FAILED: {exc}", file=sys.stderr)
         return 1
 
+    place_titles = {r["title"] for rows in places_pool.values() for r in rows}
+    for k in segments:
+        result[k] = check_segment(result.get(k) or {}, events_by_seg[k], place_titles, bool(weather[k]))
+    if alert := booking_alert(events, today):
+        result["today"]["summary"] = f"{result['today']['summary']} {alert}".strip()
+
     out = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "valid_for": today.isoformat(),
-        "dates": {
-            "today": today.isoformat(),
-            "tomorrow": tomorrow.isoformat(),
-            "weekend": weekend_start.isoformat(),
-            "next_weekend": next_weekend_start.isoformat(),
-        },
+        "dates": {k: d.isoformat() for k, (d, _, _) in segments.items()},
         "weather": weather,
         **result,
     }

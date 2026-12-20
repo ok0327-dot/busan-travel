@@ -7,11 +7,12 @@ REPORT_DIR = ROOT / "reports"
 
 BUSAN_FESTIVAL_ENDPOINT = "http://apis.data.go.kr/6260000/FestivalService/getFestivalKr"
 
-KOPIS_ENDPOINT = "http://kopis.or.kr/openApi/restful/pblprfr"
-KOPIS_BUSAN_SIGNGU = "28"
+# 공식 안내서의 주소는 http://www.kopis.or.kr 이지만 키가 평문으로 나가므로 https 를 쓴다
+# (www 는 kopis.or.kr 로 301. 2026-12-20 같은 응답 확인).
+KOPIS_ENDPOINT = "https://kopis.or.kr/openApi/restful/pblprfr"
+KOPIS_BUSAN_SIGNGU = "26"  # 시도코드 부산 (28 = 인천)
 
 TOUR_API_ENDPOINT = "https://apis.data.go.kr/B551011/KorService2/searchFestival2"
-TOUR_BUSAN_AREA = "6"
 
 YES24_AJAX_ENDPOINT = "https://ticket.yes24.com/New/Recommend/Ajax/axAreaList.aspx"
 YES24_BUSAN_AREA = "4"

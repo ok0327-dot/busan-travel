@@ -19,7 +19,9 @@ from typing import Callable
 
 from bs4 import BeautifulSoup
 
+from sources._kst import today_kst
 from sources._parsers import busan_latlon
+from sources._venues import guess_venue_coords
 from sources._visitbusan import (
     BASE,
     VisitBusanClient,
@@ -305,6 +307,47 @@ def fetch_courses_as_table() -> tuple[int, int]:
 _SCHEDULE_DATE_RE = re.compile(r"(\d{4})[.-](\d{1,2})[.-](\d{1,2})")
 
 
+# ── 일정 상세(view.do) 본문 — "○ 장 소 : …", "○ 일 시 : …" 처럼 항목별로 적힌다 ──
+# 목록에는 제목·기간뿐이라, 예전엔 일정판 축제 전부가 장소·설명 없이 실렸다(지도에도 안 뜸).
+_BULLET = r"[\s○●◦▶▷■□◆◇✅☑✔•·\-–*]*"
+_DETAIL_PLACE_RE = re.compile(rf"^{_BULLET}(?:행사\s*)?(?:장\s*소|위\s*치)\s*[:：]\s*(.+)$")
+_DETAIL_TIME_LABEL_RE = re.compile(rf"^{_BULLET}(?:일\s*시|기\s*간|시\s*간|운영\s*시간|행사\s*기간|점등\s*시간)\s*[:：]\s*(.+)$")
+_DETAIL_FEE_RE = re.compile(rf"^{_BULLET}(?:입\s*장\s*료|관\s*람\s*료|이용\s*요금|요\s*금|참\s*가\s*비)\s*[:：]\s*(.+)$")
+_CLOCK_RANGE_RE = re.compile(r"(\d{1,2}:\d{2})\s*[~∼〜–-]\s*(\d{1,2}:\d{2})")
+_INVISIBLE_RE = re.compile(r"[\u200b-\u200f\u2060\ufeff]")
+
+
+def parse_schedule_detail(text: str) -> dict:
+    """일정 상세 본문 → {description, venue, hours, price}. 적혀 있지 않은 값은 None."""
+    lines = []
+    for ln in text.splitlines():
+        ln = re.sub(r"\s+", " ", _INVISIBLE_RE.sub("", ln)).strip()
+        if ln:
+            lines.append(ln)
+    venue = hours = price = None
+    for ln in lines:
+        if venue is None and (m := _DETAIL_PLACE_RE.match(ln)):
+            venue = m.group(1).strip()[:80]
+        # 날짜는 start/end 로 이미 있으니 시간대만 남긴다: "… 점등시간 : 17:00 ~ 23:00" → "17:00~23:00"
+        if hours is None and _DETAIL_TIME_LABEL_RE.match(ln) and (m := _CLOCK_RANGE_RE.search(ln)):
+            hours = f"{m.group(1)}~{m.group(2)}"
+        if price is None and (m := _DETAIL_FEE_RE.match(ln)):
+            price = m.group(1).strip()[:60]
+    return {"description": "\n".join(lines)[:600] or None, "venue": venue, "hours": hours, "price": price}
+
+
+def _schedule_detail(client: VisitBusanClient, sid: str) -> dict:
+    try:
+        soup = client.get_soup("/schedule/view.do", {
+            "boardId": "BBS_0000009", "menuCd": "DOM_000000204012000000", "dataSid": sid,
+        })
+    except Exception as exc:  # 상세가 안 열려도 목록 정보는 살린다 / keep the list data
+        print(f"[vb_schedule] detail {sid}: {exc}", file=sys.stderr)
+        return {}
+    body = soup.select_one("#contents")
+    return parse_schedule_detail(body.get_text("\n", strip=True)) if body else {}
+
+
 def fetch_schedule_board() -> list[Event]:
     """축제·행사 보드 BBS_0000009 — 월별 실시간 축제 (현재 ~ +6개월)."""
     client = VisitBusanClient()
@@ -312,8 +355,8 @@ def fetch_schedule_board() -> list[Event]:
     seen: set[str] = set()
 
     # 현재 날짜 기준 전/후 3개월 조회
-    from datetime import date, timedelta
-    today = date.today()
+    from datetime import timedelta
+    today = today_kst()
     months = set()
     for offset_days in range(-30, 181, 30):
         d = today + timedelta(days=offset_days)
@@ -361,6 +404,10 @@ def fetch_schedule_board() -> list[Event]:
                 start = f"{dates[0][0]}-{int(dates[0][1]):02d}-{int(dates[0][2]):02d}"
                 end = start
             detail_url = BASE + "/schedule/view.do?boardId=BBS_0000009&menuCd=DOM_000000204012000000&dataSid=" + sid
+            # 이미 끝난 행사는 상세를 읽지 않는다(요청 절약) / skip details of finished events
+            detail = _schedule_detail(client, sid) if (end or start or "9999") >= today.isoformat() else {}
+            venue = detail.get("venue")
+            _, lat, lon = guess_venue_coords(venue)
             events.append(Event(
                 source="vb_schedule",
                 source_id=sid,
@@ -368,8 +415,16 @@ def fetch_schedule_board() -> list[Event]:
                 title=title,
                 start_date=start,
                 end_date=end,
+                venue=venue,
+                description=detail.get("description"),
+                hours=detail.get("hours"),
+                price=detail.get("price"),
+                lat=lat,
+                lon=lon,
                 url=detail_url,
                 story_url=detail_url,
+                # 부산관광공사 공식 일정 — 등급이 비어 있어 AI 추천 후보(S/A)에서 빛축제·트리축제가 통째로 빠졌었다
+                trust_tier="S",
                 raw={"card_text": card_text[:200]},
             ))
     print(f"[vb_schedule] parsed: {len(events)}", file=sys.stderr)

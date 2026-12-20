@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -35,6 +36,11 @@ import requests
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from sources._kma_grid import latlon_to_grid  # noqa: E402
+from sources._kst import today_kst  # noqa: E402
+from sources._tour_filter import BOILERPLATE_VENUES  # noqa: E402
+
 DB_PATH = ROOT / "data" / "events.db"
 
 BUSAN_BBOX = (34.9, 35.5, 128.7, 129.4)  # lat_min, lat_max, lon_min, lon_max
@@ -163,8 +169,7 @@ class Gemini:
 # ─────────── Kakao Places 지오코딩 ───────────
 
 
-def kakao_search(rest_key: str, query: str) -> tuple[float | None, float | None]:
-    """Kakao keywordSearch 로 장소명 → (lat, lon). 부산 bbox 밖은 None."""
+def _kakao_docs(rest_key: str, query: str) -> list[dict]:
     try:
         r = requests.get(
             KAKAO_PLACES_URL,
@@ -173,13 +178,16 @@ def kakao_search(rest_key: str, query: str) -> tuple[float | None, float | None]
             timeout=15,
         )
         r.raise_for_status()
-        docs = r.json().get("documents", [])
-    except (requests.HTTPError, requests.Timeout, ValueError) as exc:
+        return r.json().get("documents", [])
+    except (requests.RequestException, ValueError) as exc:
         print(f"  [kakao] {query}: {exc}", file=sys.stderr)
-        return None, None
+        return []
 
+
+def kakao_search(rest_key: str, query: str) -> tuple[float | None, float | None]:
+    """Kakao keywordSearch 로 장소명 → (lat, lon). 부산 bbox 밖은 None."""
     # 부산 bbox 안의 첫 결과 채택
-    for doc in docs:
+    for doc in _kakao_docs(rest_key, query):
         try:
             lat = float(doc["y"])
             lon = float(doc["x"])
@@ -188,6 +196,66 @@ def kakao_search(rest_key: str, query: str) -> tuple[float | None, float | None]
         if BUSAN_BBOX[0] <= lat <= BUSAN_BBOX[1] and BUSAN_BBOX[2] <= lon <= BUSAN_BBOX[3]:
             return lat, lon
     return None, None
+
+
+# ─────────── 장소 이름이 있는 행사 — Gemini 없이 Kakao 만 ───────────
+
+_VENUE_SPLIT = re.compile(r"[,/·~(\[{]|\s-\s| 및 | 외 ")
+_VENUE_TAIL = re.compile(r"\s*(?:일원|일대|앞|인근|주변|하부|옆)\s*$")
+_GENERIC_VENUE = re.compile(r"^(?:부산|부산시|부산광역시|부산\s*전역|온라인|미정|추후\s*공지|.{0,5}[구군])$")
+
+
+def venue_query(venue: str | None) -> str | None:
+    """장소 칸 → 검색어 하나. '온천천 도시철도 동래역 하부 ~ 수안초등학교 앞' → '온천천 도시철도 동래역'.
+    구 이름만 있거나 '부산 일원'처럼 한 점으로 못 잡는 값은 None."""
+    if not venue or venue in BOILERPLATE_VENUES:
+        return None
+    q = _VENUE_SPLIT.split(venue)[0].strip()
+    while (t := _VENUE_TAIL.sub("", q)) != q:
+        q = t
+    return q if len(q) >= 3 and not _GENERIC_VENUE.match(q) else None
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"[^0-9a-z가-힣]", "", s.lower())
+
+
+def kakao_place(rest_key: str, query: str) -> tuple[float, float] | None:
+    """검색 결과 중 **이름이 검색어와 맞는** 부산 안의 첫 장소. 비슷하지도 않은 첫 결과를 쓰면
+    엉뚱한 곳에 마커가 찍힌다(2026-12 식당 3곳 사고) → 이름이 안 맞으면 좌표를 비워 둔다."""
+    q = _norm(re.sub(r"^부산(?:광역시|시)?\s*", "", query))
+    for doc in _kakao_docs(rest_key, query):
+        name = _norm(doc.get("place_name") or "")
+        if not name or not (q in name or name in q):
+            continue
+        lat, lon = float(doc["y"]), float(doc["x"])
+        if BUSAN_BBOX[0] <= lat <= BUSAN_BBOX[1] and BUSAN_BBOX[2] <= lon <= BUSAN_BBOX[3]:
+            return lat, lon
+    return None
+
+
+def geocode_event_venues(conn: sqlite3.Connection, rest_key: str) -> int:
+    """좌표 없는 축제·공연·전시 중 장소 이름이 있는 것을 채운다 (지난 행사는 건너뛴다)."""
+    today = today_kst().isoformat()
+    n = 0
+    for r in conn.execute(
+        "SELECT id, title, venue FROM events WHERE lat IS NULL AND venue IS NOT NULL "
+        "AND category IN ('festival','performance','exhibition') AND COALESCE(end_date, start_date, '9999') >= ?",
+        (today,),
+    ).fetchall():
+        q = venue_query(r["venue"])
+        hit = kakao_place(rest_key, q) if q else None
+        if not hit:
+            continue
+        nx, ny = latlon_to_grid(*hit)
+        conn.execute(
+            "UPDATE events SET lat=?, lon=?, nx=?, ny=?, geocoded_at=? WHERE id=?",
+            (*hit, nx, ny, datetime.now(timezone.utc).isoformat(timespec="seconds"), r["id"]))
+        conn.commit()
+        n += 1
+        print(f"  [venue] {q} → ({hit[0]:.5f}, {hit[1]:.5f}) — {r['title'][:40]}", file=sys.stderr)
+        time.sleep(0.15)
+    return n
 
 
 # ─────────── 메인 ───────────
@@ -211,6 +279,8 @@ def main(limit: int = 0, dry_run: bool = False, time_budget_min: int = 0):
 
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
+    if kakao_available and not dry_run:
+        print(f"행사 장소 좌표: {geocode_event_venues(conn, kakao_key)}건", file=sys.stderr)
     # extraction 결과 캐시: tags_json 컬럼 재활용 (기존에 비어있음)
     rows = conn.execute(
         "SELECT id, source, title, description, tags_json FROM events "

@@ -13,14 +13,15 @@ import re
 from datetime import date
 
 from sources._adapter import HTTPSession, report
+from sources._venues import guess_venue_coords
 from storage.db import Event
 
 SOURCE = "dureraum_film"
 BASE = "http://mobile.dureraum.org/bccm/mcontents/"
 LIST_URL = BASE + "moList.do?rbsIdx=26"
 
-LAT, LON = 35.1717, 129.1286
 VENUE_NAME = "영화의전당"
+_, LAT, LON = guess_venue_coords(VENUE_NAME)
 ADDRESS = "부산광역시 해운대구 수영강변대로 120"
 
 # 'YYYY-MM-DD(요일)' 두 개 (시작 ~ 종료)

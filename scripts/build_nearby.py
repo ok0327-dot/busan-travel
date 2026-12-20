@@ -28,6 +28,11 @@ OUT = ROOT / "frontend" / "public" / "data" / "nearby-festivals.json"
 def main() -> int:
     load_dotenv()
     festivals = nearby_festival.fetch()
+    if not festivals and OUT.exists():
+        # 경남·울산·경주 축제가 1년 치 통틀어 0건일 수는 없다(추정 이월도 있다) → 수집 실패로 보고
+        # 어제 목록을 남긴 채 실패로 끝낸다 / never overwrite a good list with an empty one
+        print("[build_nearby] 0건 — 기존 파일 유지, 실패 처리", file=sys.stderr)
+        return 1
     n_est = sum(1 for f in festivals if f.get("estimated"))
     payload = {
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
