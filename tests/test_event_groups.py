@@ -101,6 +101,18 @@ class GroupTest(unittest.TestCase):
         )
         self.assertEqual(set(dup.values()), {None})
 
+    def test_grouping_keeps_the_detailed_venue_and_the_entry_fee(self):
+        """'크리스마스 빌리지' — 야외광장·유료 입장이라는 사실이 묶으면서 사라졌다 (2026-12-20)."""
+        args = ("크리스마스 빌리지 부산 2026", "2026-11-26", "2026-12-25")
+        dup, by = self.group(
+            e(1, "vb_schedule", *args, venue="영화의 전당", description="광장: 대형 트리"),
+            e(2, "tour_api", *args, venue="영화의전당 야외광장", description="[유료 입장] 목~일 운영"),
+            e(3, "naver_blog:x", *args, venue="영화의전당 야외광장 3번 출구 앞", description="입장료 후기"),
+        )
+        self.assertEqual(dup, {1: None, 2: 1, 3: 1})
+        self.assertEqual(by[1]["venue"], "영화의전당 야외광장")
+        self.assertEqual(by[1]["description"], "광장: 대형 트리\n\n[유료 입장] 목~일 운영")
+
 
 class RepairTest(unittest.TestCase):
     def setUp(self):

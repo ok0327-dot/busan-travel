@@ -74,6 +74,52 @@ class CheckSegmentTest(unittest.TestCase):
         self.assertEqual(got["summary"], "해운대빛축제는 가족과 좋아요.")
         self.assertEqual(got["picks"][0]["why"], "관람연령 확인 후 예매")
 
+    def test_indoor_claim_needs_evidence(self):
+        """야외광장 축제에 '비 와도 실내 관람 OK' 라고 쓴 실제 답 (2026-12-20)."""
+        village = ev(3, "크리스마스 빌리지 부산 2026", category="festival", venue="영화의전당 야외광장")
+        unknown = ev(4, "동네 겨울 축제", category="festival", venue="부산 북구")
+        cand = [village, unknown, ev(5, "산타와 루돌프", venue="해운대문화회관 (해운홀)", min_age=2)]
+        why = "비 와도 실내 관람 OK"
+        got = A.check_segment({
+            "summary": "오늘 비(3~7도)와 실내 권장 날씨로 영화의전당에서 따뜻한 시간을 보내기 좋습니다. "
+                       "산타와 루돌프는 실내 공연이라 비가 와도 좋아요. 크리스마스 빌리지는 비가 와도 좋아요.",
+            "picks": [{"title": t, "why": why} for t in
+                      ("크리스마스 빌리지 부산 2026", "동네 겨울 축제", "산타와 루돌프", "감천문화마을")],
+        }, cand, {"감천문화마을"}, True)
+        self.assertEqual(got["summary"], "산타와 루돌프는 실내 공연이라 비가 와도 좋아요.")
+        self.assertEqual([p["why"] for p in got["picks"]], ["야외 행사 — 날씨 확인", "", why, ""])
+
+    def test_indoor_sentence_must_point_at_a_verified_indoor_event(self):
+        """코덱스 지적 2건 — 근거 없는 일반 문장은 빼고, 같은 시설의 실내 공연 이야기는 남긴다."""
+        out = ev(1, "겨울 빛 마을", category="festival", venue="영화의전당 야외광장")
+        hall = ev(2, "호두까기 인형", venue="영화의전당 하늘연극장", min_age=4)
+        bare = ev(3, "송년 음악회", venue="영화의전당", min_age=4)
+        generic = "비가 와도 실내에서 즐기기 좋습니다."
+        for sent, cand, picks, keep in (
+            (generic, [out], [], False),
+            (generic, [out, hall], ["겨울 빛 마을", "호두까기 인형"], False),
+            (generic, [out, hall], ["호두까기 인형"], True),
+            ("영화의전당 하늘연극장에서 실내 공연을 봐요.", [out, hall], [], True),
+            ("호두까기 인형은 실내라 비가 와도 좋아요.", [out, hall], [], True),
+            ("영화의전당은 실내라 비가 와도 좋아요.", [out, bare], ["송년 음악회"], False),
+            ("겨울 빛 마을은 비가 와도 좋아요.", [out, hall], ["호두까기 인형"], False),
+        ):
+            with self.subTest(sent=sent, picks=picks):
+                got = A.check_segment({"summary": sent, "picks": [{"title": t, "why": ""} for t in picks]}, cand, set(), True)
+                self.assertEqual(got["summary"] == sent, keep)
+
+    def test_place_kind_says_only_what_the_data_says(self):
+        for e, want in (
+            (ev(1, "트리축제", category="festival", venue="부산 중구 광복로 일원"), "야외"),
+            (ev(2, "겨울 영화제", category="festival", venue="벡스코 제1전시장"), "실내"),
+            (ev(3, "야외 조각전", category="exhibition", venue="부산시립미술관 야외전시장"), "야외"),
+            (ev(4, "연극"), "실내"), (ev(5, "축제", category="festival", venue="부산 북구"), None),
+            (ev(6, "축제", category="festival", venue=None, description="야외 무대 공연"), "야외"),
+        ):
+            with self.subTest(e["title"]):
+                self.assertEqual(A.place_kind(e), want)
+        self.assertIn(" | 실내", A.format_event_line(ev(4, "연극"), SAT))
+
     def test_model_written_booking_alert_is_removed_and_empty_summary_is_filled(self):
         self.assertEqual(self.check("빛축제 산책. ⚠ 사전예약: 해운대빛축제 D-13")["summary"], "빛축제 산책.")
         self.assertEqual(self.check("비 소식이 있어요.", [("감천문화마을", "")], has_weather=False)["summary"], "추천: 감천문화마을")

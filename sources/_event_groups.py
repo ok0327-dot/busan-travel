@@ -158,12 +158,25 @@ def mark_duplicates(events: list[dict], today: date) -> int:
     return n
 
 
+_PAID_RE = re.compile(r"유료|입장료|관람료|\d원")
+
+
 def _fill(main: dict, other: dict) -> None:
     # 같은 출처끼리 관람연령이 다르면 엄한 쪽 — 9세가 못 들어갈 수도 있는 공연을 추천하지 않게
     if main.get("source") == other.get("source") and (other.get("min_age") or 0) > (main.get("min_age") or 0):
         main["min_age"], main["age_text"] = other["min_age"], other.get("age_text")
     if not _real_venue(main) and _real_venue(other):
         main["venue"] = other["venue"]
+    official = _source_rank(other) >= 2
+    # '영화의 전당' + '영화의전당 야외광장' → 더 자세한 쪽. 비 오는 날 야외인지가 여기서 갈린다
+    if official and _real_venue(other) and _venue_core(main) != _venue_core(other) \
+            and _venue_core(other).startswith(_venue_core(main)):
+        main["venue"] = other["venue"]
+    # 돈을 내는 행사인지는 묶으면서 사라지면 안 된다
+    paid = _PAID_RE.search(other.get("description") or "")
+    if official and paid and main.get("description") and not main.get("price") and not main.get("fee") \
+            and not _PAID_RE.search(main["description"]):
+        main["description"] = f"{main['description']}\n\n{other['description']}"
     for k in _FILL_FIELDS:
         if main.get(k) in (None, "") and other.get(k) not in (None, ""):
             if k == "venue" and not _real_venue(other):
